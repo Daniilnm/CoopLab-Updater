@@ -15,48 +15,6 @@ public static class WindowsFolderDiscovery
     const string GogKey=@"SOFTWARE\GOG.com\Games\"+DiscoveryFiles.GogId;
     static readonly RegistryView[] Views=[RegistryView.Registry64,RegistryView.Registry32];
 
-    public static async Task<DiscoveryResult> FindAsync(FolderReference reference,Roots? prior=null)
-    {
-        var roots=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach(var hint in RegistryStrings(SteamKey,"SteamPath").Concat(RegistryStrings(SteamKey,"InstallPath"))
-            .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),"Steam")))
-            if(DiscoveryFiles.LocalDirectory(hint) is string root)roots.Add(root);
-        var games=DiscoveryFiles.SteamGames(roots).ToList();
-        var profiles=new List<DiscoveryHint>();
-        var active=ActiveSteamUser();
-        foreach(var root in roots.Take(6))
-        {
-            var dir=DiscoveryFiles.LocalDirectory(Path.Combine(root,"userdata"));
-            if(dir is null)continue;
-            var user=active>0?Path.Combine(dir,active.ToString(System.Globalization.CultureInfo.InvariantCulture)):SingleSteamUser(dir);
-            if(user!=null&&DiscoveryFiles.LocalDirectory(user) is string local)
-            {
-                var info=DiscoveryFiles.SteamProfileEvidence(Path.Combine(local,"config","localconfig.vdf"));
-                if(info.IsExplicit)profiles.Add(new(info.Path??"","Параметры запуска Steam","steam",null,true));
-            }
-        }
-
-        string[] known=StandardGogDirectories();
-        var gog=DiscoveryFiles.GogGames(RegistryStrings(GogKey,"path"),known).ToArray();
-        games.AddRange(gog);
-        profiles.Add(new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "AppData","LocalLow","Ludeon Studios","RimWorld by Ludeon Studios"),"Стандартный профиль Windows"));
-        foreach(var item in GogLaunch())
-            profiles.Add(new(item.Profile,"Параметры запуска GOG","gog",item.Game,true));
-        foreach(var path in gog.Select(x=>x.Path).Distinct(StringComparer.OrdinalIgnoreCase).Take(8))
-            foreach(var shortcut in GogShortcuts(path))
-                profiles.Add(new(shortcut,"Ярлык RimWorld (GOG)","gog",path,true));
-
-        foreach(var run in await RunningGamesAsync().ConfigureAwait(false))
-        {
-            var game=Path.GetDirectoryName(run.Executable)!;
-            games.Add(new(game,"Запущенный RimWorld"));
-            var parsed=DiscoveryFiles.ParseLaunchProfile(run.CommandLine);
-            if(parsed.IsExplicit)profiles.Add(new(parsed.Path??"","Запущенный RimWorld",null,game,true));
-        }
-        return FolderDiscovery.Find(reference,games,profiles,prior);
-    }
-
     static T? WithKey<T>(RegistryHive hive,RegistryView view,string key,Func<RegistryKey,T?> action)
     {
         try
@@ -177,48 +135,54 @@ public static class WindowsFolderDiscovery
         [PreserveSig] int GetArguments([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder args,int max);
     }
 
-    sealed record Running(string Executable,string CommandLine);
-    static async Task<Running[]> RunningGamesAsync()
+
+    public record Found(string Game,string SteamGame,string SteamProfile,string[] Sources,string[] Candidates,string SteamExe,bool HasSteamOptions);
+    public static Found Detect(string prior="")
     {
-        try
-        {
-            using var me=Process.GetCurrentProcess();
-            int session=me.SessionId;
-            using var p=new Process{StartInfo=new ProcessStartInfo(
-                Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"))
-            {
-                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8
-            }};
-            foreach(string argument in new[]{"-NoLogo","-NoProfile","-NonInteractive","-Command",
-                "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); " +
-                "$ErrorActionPreference='SilentlyContinue'; "+
-                $"Get-CimInstance Win32_Process -Filter \"SessionId={session} AND (Name='RimWorld.exe' OR Name='RimWorldWin64.exe')\" "+
-                "| Select-Object -First 4 ExecutablePath,CommandLine | ConvertTo-Json -Compress"})
-                p.StartInfo.ArgumentList.Add(argument);
-            if(!p.Start())return [];
-            using var timeout=new CancellationTokenSource(2200);
-            string json;
-            try
-            {
-                // In PowerShell 5 one object can serialize as an object rather than an array.
-                json=await p.StandardOutput.ReadToEndAsync(timeout.Token).ConfigureAwait(false);
-                await p.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            }
-            catch(OperationCanceledException)
-            {
-                // Only our timed-out, hidden metadata helper is stopped, not an existing game.
-                try{p.Kill();}catch(InvalidOperationException){} catch(System.ComponentModel.Win32Exception){}
-                return [];
-            }
-            if(json.Length==0||json.Length>96*1024)return [];
-            using var d=JsonDocument.Parse(json);
-            var items=d.RootElement.ValueKind==JsonValueKind.Array?d.RootElement.EnumerateArray().ToArray():[d.RootElement];
-            return items.Take(4).Where(x=>x.ValueKind==JsonValueKind.Object)
-                .Select(x=>new Running(x.GetProperty("ExecutablePath").GetString()??"",x.GetProperty("CommandLine").GetString()??""))
-                .Where(x=>Path.GetFileName(x.Executable).Equals("RimWorld.exe",StringComparison.OrdinalIgnoreCase)&&
-                    DiscoveryFiles.LocalDirectory(Path.GetDirectoryName(x.Executable))!=null).ToArray();
+        var roots=RegistryStrings(SteamKey,"SteamPath").Concat(RegistryStrings(SteamKey,"InstallPath"))
+            .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),"Steam"))
+            .Select(DiscoveryFiles.LocalDirectory).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var steam=DiscoveryFiles.SteamGames(roots).Select(x=>x.Path)
+            .Where(x=>File.Exists(Path.Combine(x,"RimWorld.exe"))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        string steamGame=steam.Length==1?steam[0]:"",steamProfile="",exe="";
+        bool hasOptions=true;
+        foreach(var root in roots){
+            var userdata=Path.Combine(root,"userdata");
+            uint user=ActiveSteamUser();
+            var folder=user==0?SingleSteamUser(userdata):Path.Combine(userdata,user.ToString());
+            if(folder==null)continue;
+            var config=Path.Combine(folder,"config","localconfig.vdf");
+            if(!File.Exists(config)||!File.Exists(Path.Combine(root,"steam.exe")))continue;
+            var evidence=DiscoveryFiles.SteamProfileEvidence(config);
+            hasOptions=evidence.IsExplicit;
+            steamProfile=DiscoveryFiles.LocalDirectory(evidence.Path)??"";
+            exe=Path.Combine(root,"steam.exe");break;
         }
-        catch(Exception e) when(DiscoveryFiles.Expected(e)||e is InvalidOperationException or
-            System.ComponentModel.Win32Exception or KeyNotFoundException){return [];}
+        var gog=DiscoveryFiles.GogGames(RegistryStrings(GogKey,"path"),StandardGogDirectories()).Select(x=>x.Path)
+            .Where(x=>File.Exists(Path.Combine(x,"RimWorld.exe"))).ToArray();
+        var candidates=steam.Concat(gog).Concat(DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed)
+            .SelectMany(d=>new[]{@"Games\RimWorld",@"RimWorld",@"SteamLibrary\steamapps\common\RimWorld",@"Games\GOG Galaxy\Games\RimWorld"}
+                .Select(p=>Path.Combine(d.RootDirectory.FullName,p))))
+            .Select(DiscoveryFiles.LocalDirectory).OfType<string>().Where(x=>File.Exists(Path.Combine(x,"RimWorld.exe")))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var game=File.Exists(Path.Combine(prior,"RimWorld.exe"))?prior:candidates.Length==1?candidates[0]:"";
+        var sources=new List<string>();
+        foreach(var path in candidates){
+            sources.Add(Path.Combine(path,"Mods"));
+            sources.Add(Path.GetFullPath(Path.Combine(path,"../../workshop/content/294100")));
+        }
+        foreach(var root in roots)sources.Add(Path.Combine(root,@"steamapps\workshop\content\294100"));
+        foreach(var root in new[]{Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads"),AppContext.BaseDirectory}){
+            try{
+                if(DiscoveryFiles.LocalDirectory(root)==null)continue;
+                foreach(var dir in Directory.EnumerateDirectories(root).Where(x=>Path.GetFileName(x).StartsWith("RimWorld-Coop",StringComparison.OrdinalIgnoreCase)||
+                    Path.GetFileName(x).StartsWith("CoopLab-",StringComparison.OrdinalIgnoreCase)).Take(12)){
+                    sources.Add(Path.Combine(dir,"Mods"));sources.Add(Path.Combine(dir,"Payload"));
+                }
+            }catch(Exception e)when(DiscoveryFiles.Expected(e)){}
+        }
+        return new(game,steamGame,steamProfile,sources.Select(DiscoveryFiles.LocalDirectory).OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),candidates,exe,hasOptions);
     }
 }

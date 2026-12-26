@@ -1,0 +1,45 @@
+{
+  "gameVersion": "1.7.5041 rev1065",
+  "engines": [
+    {
+      "platform": "steam",
+      "files": [
+        {
+          "name": "Assembly-CSharp.dll",
+          "bytes": 15657984,
+          "sha256": "031463BB992F011DE23FA06302181735C4B80B3546C683D33ADA090D3BAE28AB"
+        },
+        {
+          "name": "RimWorld.dll",
+          "bytes": 309760,
+          "sha256": "17CF930FD64192AB1B6AB8D5EC990AC10622CE73A7E9995E83BE4150A2824978"
+        },
+        {
+          "name": "UnityStubs.dll",
+          "bytes": 1040896,
+          "sha256": "0C2925458E3B1A0CDA32C91E1A90113339BF463709BD14E1299EDDC83C65DE05"
+        }
+      ]
+    },
+    {
+      "platform": "gog",
+      "files": [
+        {
+          "name": "Assembly-CSharp.dll",
+          "bytes": 18221568,
+          "sha256": "69984339A96F529465AB2F92519BA1A75B91FFAC485086984D7060B9BD83871D"
+        },
+        {
+          "name": "RimWorld.dll",
+          "bytes": 351232,
+          "sha256": "F526DCF2FD6C77DC826A54A1B7CCC42420CAA00BDC1434CAD95DFC9C3921E68C"
+        },
+        {
+          "name": "UnityStubs.dll",
+          "bytes": 1220096,
+          "sha256": "74FDA6727620B41A7BFD1D084A59348A7F507AD1CF813D457A342B21417EAA06"
+        }
+      ]
+    }
+  ]
+}

@@ -1,252 +1,174 @@
+using System.Diagnostics;
 using System.IO;
-using System.Net.Http;
-using System.Reflection;
 using System.Text.Json;
 using System.Windows;
-using CoopLab.Core;
 using Microsoft.Win32;
+using CoopLab.Core;
 
 namespace CoopLab.Updater;
-
-public partial class MainWindow : Window
+public partial class MainWindow:Window
 {
-    readonly Engine engine=new();
-    readonly string settingsFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CoopLabUpdater","client.json");
-    readonly Trust trust;
-    Preferences prefs=new("","");
-    bool detecting,updating; int selectionRevision;
-    public MainWindow(bool detectOnLoad=true)
+    readonly Trust trust=App.ReleaseTrust;
+    readonly string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CoopLab","RimWorld");
+    string game="",extra="",steamGame="",steamProfile="";
+    CancellationTokenSource? active;
+    public MainWindow():this(false){}
+    public MainWindow(bool preview)
     {
         InitializeComponent();
-        trust=App.ReleaseTrust;
-        try{if(File.Exists(settingsFile)&&new FileInfo(settingsFile).Length<8192)
-            prefs=Wire.Parse<Preferences>(File.ReadAllBytes(settingsFile));}catch(Exception ex) when(ex is IOException or JsonException or UpdateException){}
-        RenderSettings();
-        if(detectOnLoad)Loaded+=async (_,_)=>await DetectFoldersAsync(false);
+        AppUpdate.Content=$"Лаунчер {App.CurrentVersion}   ↻";
+        if(!preview)Loaded+=Load;
+        Closing+=(_,e)=>{if(active!=null){active.Cancel();e.Cancel=true;}};
     }
-    sealed record FolderOption(DiscoveryPair Match)
-    {
-        public string Label=>$"{Store(Match)} · {Match.GameVersion} · {Match.ModCount} · {Match.Roots.ProfileDirectory}";
-        public string Detail=>$"{Store(Match)} · {Match.GameVersion}\nИгра: {Match.Roots.GameDirectory}\n{Match.GameSource}\nПрофиль: {Match.Roots.ProfileDirectory}\n{Match.ProfileSource}";
+    void ShowPaths(){
+        Location.Text=game==""?"Выбери папку с RimWorld.exe":game;
+        Location.ToolTip=Location.Text;
+        SourceLine.Text=extra==""?"Автопоиск в игре, Workshop и профиле CoopLab":extra;
+        SourceLine.ToolTip=extra==""&&detected!=null?string.Join(Environment.NewLine,detected.Sources):SourceLine.Text;
+        Native.Visibility=game!=""&&game.Equals(steamGame,StringComparison.OrdinalIgnoreCase)&&(steamProfile!=""||detected?.HasSteamOptions==false)?Visibility.Visible:Visibility.Collapsed;
     }
-
-    static string Store(DiscoveryPair pair)=>pair.Platform=="steam"?"Steam":"GOG";
-
-    async void FindFoldersClick(object sender,RoutedEventArgs e)=>await DetectFoldersAsync(true);
-
-    async Task DetectFoldersAsync(bool showAlternatives)
+    void Busy(bool busy){
+        Choose.IsEnabled=Mods.IsEnabled=Play.IsEnabled=Native.IsEnabled=AppUpdate.IsEnabled=!busy;
+        Update.Content=busy?"Отмена":"Обновить";
+        if(!busy){active?.Dispose();active=null;}
+    }
+    void Error(Exception ex){
+        State.Text=ex is OperationCanceledException?"Операция остановлена":"Проверка не завершена";
+        Detail.Text=ex switch{
+            OperationCanceledException=>"Повтори обновление. Проверенные пакеты останутся в кэше.",
+            System.Net.Http.HttpRequestException=>"GitHub недоступен. Проверь подключение и повтори.",
+            UnauthorizedAccessException=>"Нет доступа к папке. Проверь права записи и закрой игру.",
+            _=>ex.Message};
+        Detail.ToolTip=ex.Message;
+        Bar.Value=0;Percent.Text="";
+    }
+    WindowsFolderDiscovery.Found? detected;
+    void FindGame(){
+        detected=WindowsFolderDiscovery.Detect(game);
+        game=detected.Game;steamGame=detected.SteamGame;steamProfile=detected.SteamProfile;
+        if(game==""&&detected.Candidates.Length>1){
+            State.Text="Найдено несколько установок";
+            Detail.Text="Выбери Steam или GOG в списке.";
+        }
+    }
+    async void Load(object sender,RoutedEventArgs args){
+        try{
+            Safety.Plain(home);Directory.CreateDirectory(home);
+            var path=Safety.Inside(home,"paths.json");
+            if(File.Exists(path)&&Wire.Parse<string[]>(File.ReadAllBytes(path)) is [var a,var b]){
+                game=DiscoveryFiles.LocalDirectory(a)??"";extra=DiscoveryFiles.LocalDirectory(b)??"";
+            }
+            FindGame();ShowPaths();
+            if(game!="")Detail.Text="Папка игры найдена. Нажми «Обновить», чтобы сверить файлы и подготовить профиль.";
+            var bytes=await Install.Catalog(trust.Repository,default);
+            var p=Wire.VerifySigned<Pack>(bytes,trust.PublicKey);
+            p.Validate(0,App.CurrentVersion);
+            Info(p);
+            try{
+                var app=LauncherUpdate.ParseSigned(await Install.Catalog(trust.Repository,default,true),trust.PublicKey);
+                if(Version.Parse(app.Version)>App.CurrentVersion)AppUpdate.Content="Обновить до "+app.Version;
+            }catch(System.Net.Http.HttpRequestException){}
+        }catch(Exception e){if(active==null)Error(e);}
+    }
+    void Info(Pack p){
+        Summary.Text=$"Сборка №{p.Build}   •   {p.Folders.Length} модов   •   {p.Game.GameVersion}";
+        ReleaseNote.Text=p.Description;ReleaseNote.ToolTip=p.Description;
+    }
+    void Save()=>Install.Atomic(Safety.Inside(home,"paths.json"),JsonSerializer.SerializeToUtf8Bytes(new[]{game,extra}));
+    void Pick(bool mods){
+        if(!mods&&detected?.Candidates.Length>1){
+            var menu=new System.Windows.Controls.ContextMenu();
+            foreach(string path in detected.Candidates){
+                var item=new System.Windows.Controls.MenuItem{Header=path};
+                item.Click+=(_,_)=>{game=path;ShowPaths();};menu.Items.Add(item);
+            }
+            var browse=new System.Windows.Controls.MenuItem{Header="Другая папка…"};
+            browse.Click+=(_,_)=>Browse(false);menu.Items.Add(browse);
+            menu.PlacementTarget=Choose;menu.IsOpen=true;return;
+        }
+        Browse(mods);
+    }
+    void Browse(bool mods){
+        var picker=new OpenFolderDialog{Title=mods?"Выбери папку Mods из прежней сборки":"Выбери папку с RimWorld.exe"};
+        if(picker.ShowDialog(this)!=true)return;
+        try{
+            string folder=Safety.FullDir(picker.FolderName);
+            if(mods)extra=folder;
+            else{
+                if(!File.Exists(Path.Combine(folder,"RimWorld.exe")))throw new UpdateException("В этой папке нет RimWorld.exe.");
+                game=folder;
+            }
+            ShowPaths();Save();State.Text="Папка выбрана";Detail.Text="Нажми «Обновить» для проверки.";
+        }catch(Exception ex){Error(ex);}
+    }
+    void OpenHomeButton()=>ReleaseNote.Text="Список недостающих модов в Missing.txt";
+    void SelectGame(object s,RoutedEventArgs e)=>Pick(false);
+    void SelectMods(object s,RoutedEventArgs e)=>Pick(true);
+    void OpenHome(object s,RoutedEventArgs e){
+        try{Process.Start(new ProcessStartInfo("explorer.exe"){UseShellExecute=false,ArgumentList={home}});}
+        catch(Exception ex){Error(ex);}
+    }
+    void DoUpdate(object s,RoutedEventArgs e){if(active!=null)active.Cancel();else Run(false,false);}
+    void StartPlay(object s,RoutedEventArgs e)=>Run(true,false);
+    void SteamPlay(object s,RoutedEventArgs e)=>Run(true,true);
+    async void Run(bool launch,bool native)
     {
-        if(detecting||updating)return;
-        detecting=true;FindFoldersButton.IsEnabled=false;
-        DiscoveryLine.Text="Ищу установку и профиль…";
-        DiscoveryLine.ToolTip=null;
-        FolderOptions.Visibility=Visibility.Collapsed;
-        int revision=selectionRevision;
-        try
-        {
-            var prior=new Roots(prefs.Game,prefs.Profile);
-            var result=await Task.Run(async()=>{
-                using var referenceStream=Assembly.GetExecutingAssembly().GetManifestResourceStream("CoopLab.Updater.DiscoveryReference.json");
-                if(referenceStream is null)throw new UpdateException("Нет эталона автоопределения.");
-                using var raw=new MemoryStream();referenceStream.CopyTo(raw);
-                var reference=Wire.Parse<FolderReference>(raw.ToArray());
-                return await WindowsFolderDiscovery.FindAsync(reference,prior);
+        if(game==""){Pick(false);if(game=="")return;}
+        active=new();var ct=active.Token;Busy(true);
+        try{
+            Save();
+            State.Text="Получаю сборку с GitHub…";Detail.Text="Проверяю подпись выпуска.";Bar.Value=0;Percent.Text="";
+            var bytes=await Install.Catalog(trust.Repository,ct);
+            var p=Wire.VerifySigned<Pack>(bytes,trust.PublicKey);Info(p);
+            using var feed=new ReleaseTransport(trust.Repository,trust.PublicKey);
+            var sync=new Install(home,trust.PublicKey,App.CurrentVersion);
+            void Progress(string message,int percent)=>Dispatcher.Invoke(()=>{
+                Bar.Value=percent;State.Text=message;Percent.Text=percent+"%";
+                Detail.Text="Сборка №"+p.Build+"  •  "+p.Order.Length+" позиций. Сохранения остаются в своём профиле.";
             });
-            if(revision!=selectionRevision||updating)return;
-            if(result.Selected is { } match)
-            {
-                prefs=new(match.Roots.GameDirectory,match.Roots.ProfileDirectory);
-                RenderSettings();
-                DiscoveryLine.Text=$"Найдено: {Store(match)} · {match.GameVersion} · {match.ModCount} модов.";
-                DiscoveryLine.ToolTip=new FolderOption(match).Detail+"\nПеред обновлением файлы проверяются отдельно.";
+            var ready=await Task.Run(()=>sync.Sync(game,bytes,(b,t)=>feed.Get($"full-{b.Build}/{b.Hash}.zip",b.Bytes,t),Progress,ct,extra,detected?.Sources),ct);
+            ProcessStartInfo command=ready.Command();
+            if(native){
+                Progress("Проверяю исходный профиль Steam…",99);
+                FindGame();
+                if(!game.Equals(steamGame,StringComparison.OrdinalIgnoreCase)||ready.Store!="Steam"||detected==null||detected.SteamExe==""||steamProfile==""&&detected.HasSteamOptions)
+                    throw new UpdateException("Проверь профиль Steam или используй «Играть».");
+                if(!Directory.Exists(Path.Combine(game,"Mods")))throw new UpdateException("Нажми «Играть». Лаунчер сам передаст путь к отдельному профилю.");
+                await Task.Run(()=>p.CheckOriginal(game,steamProfile==""?ready.Profile:steamProfile,ready,ct),ct);
+                command=new ProcessStartInfo(detected.SteamExe){UseShellExecute=false,ArgumentList={"-applaunch","294100"}};
+                if(!detected.HasSteamOptions)command.ArgumentList.Add("-savedatafolder="+ready.Profile);
             }
-            else
-            {
-                bool hasPrior=!string.IsNullOrWhiteSpace(prior.GameDirectory)||!string.IsNullOrWhiteSpace(prior.ProfileDirectory);
-                DiscoveryLine.Text=result.Options.Count switch
-                {
-                    0=>hasPrior?"Подходящая пара не найдена. Твой выбор не изменён.":"Подходящая пара не найдена. Укажи папки вручную.",
-                    1=>"Нашла другую подходящую пару. Твой выбор не изменён.",
-                    _=>"Нашла несколько подходящих пар. Выбери свою."
-                };
-                if(result.Issues.Count>0)
-                {
-                    DiscoveryLine.Text+=" "+result.Issues[0].Reason;
-                    DiscoveryLine.ToolTip=string.Join("\n",result.Issues.Take(6).Select(x=>$"{x.Source}: {x.Folder}\n{x.Reason}"));
-                }
+            ct.ThrowIfCancellationRequested();Install.Closed();
+            Bar.Value=100;Percent.Text="100%";State.Text=$"{ready.Store}  •  Сборка №{p.Build} совпадает";
+            Detail.Text=$"Проверено {p.Parts.Sum(b=>b.Count):N0} файлов и {p.Order.Length} позиций. Для теста выберите новый мир.";
+            if(launch){
+                Process.Start(command);
+                State.Text="Команда запуска отправлена";
+                Detail.Text=native&&steamProfile!=""?"Steam использует заданный профиль.":"Путь к профилю передан автоматически.";
             }
-
-            var options=result.Options;
-            if(options.Count>0&&(result.Selected is null||showAlternatives&&options.Count>1))
-            {
-                FolderChoices.ItemsSource=options.Select(x=>new FolderOption(x)).ToArray();
-                FolderChoices.SelectedIndex=-1;
-                FolderOptions.Visibility=Visibility.Visible;
-            }
-        }
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException or UpdateException or InvalidOperationException)
-        {
-            if(revision==selectionRevision&&!updating)DiscoveryLine.Text="Не удалось проверить папки. Их можно указать вручную.";
-        }
-        finally{detecting=false;FindFoldersButton.IsEnabled=!updating;}
-    }
-
-    void ChooseFoldersClick(object sender,RoutedEventArgs e)
-    {
-        if(updating)return;
-        if(FolderChoices.SelectedItem is not FolderOption option){DiscoveryLine.Text="Сначала выбери игру и профиль из списка.";return;}
-        selectionRevision++;
-        prefs=new(option.Match.Roots.GameDirectory,option.Match.Roots.ProfileDirectory);
-        FolderOptions.Visibility=Visibility.Collapsed;
-        DiscoveryLine.Text=$"Выбрано: {Store(option.Match)} · {option.Match.GameVersion} · {option.Match.ModCount} модов.";
-        DiscoveryLine.ToolTip=option.Detail+"\nПеред обновлением файлы проверяются отдельно.";
-        Save();
-    }
-
-    void MarkManualChoice()
-    {
-        selectionRevision++;
-        FolderOptions.Visibility=Visibility.Collapsed;
-        DiscoveryLine.Text="Папки выбраны вручную. Перед обновлением лаунчер проверит сборку.";
-        DiscoveryLine.ToolTip=null;
-    }
-
-    void RenderSettings()
-    {
-        GamePath.Text=string.IsNullOrWhiteSpace(prefs.Game)?"Где находится RimWorld.exe":prefs.Game;
-        GamePath.ToolTip=GamePath.Text;
-        ProfilePath.Text=string.IsNullOrWhiteSpace(prefs.Profile)?"Где находится папка Config":prefs.Profile;
-        ProfilePath.ToolTip=ProfilePath.Text;
-        UpdateButton.IsEnabled=!string.IsNullOrWhiteSpace(prefs.Game)&&!string.IsNullOrWhiteSpace(prefs.Profile);
-        RollbackButton.IsEnabled=OfflineButton.IsEnabled=UpdateButton.IsEnabled;
-    }
-    void Save()
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(settingsFile)!);
-            string temp=settingsFile+".tmp";
-            File.WriteAllBytes(temp,JsonSerializer.SerializeToUtf8Bytes(prefs,Wire.Json));
-            File.Move(temp,settingsFile,true);
-        }
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){StatusLine.Text="Папки выбраны, но их не удалось запомнить.";}
-        RenderSettings();
-    }
-    void GameClick(object s,RoutedEventArgs e)
-    {
-        var d=new OpenFolderDialog { Title="Папка с RimWorld.exe" };
-        if(d.ShowDialog(this)!=true)return;
-        if(!File.Exists(Path.Combine(d.FolderName,"RimWorld.exe"))){StatusLine.Text="Выбери папку, где лежит RimWorld.exe.";return;}
-        prefs=prefs with {Game=d.FolderName};MarkManualChoice();Save();
-    }
-    void ProfileClick(object s,RoutedEventArgs e)
-    {
-        var d=new OpenFolderDialog { Title="Папка с Config/ModsConfig.xml" };
-        if(d.ShowDialog(this)!=true)return;
-        if(!File.Exists(Path.Combine(d.FolderName,"Config","ModsConfig.xml"))){StatusLine.Text="В выбранной папке нет Config/ModsConfig.xml.";return;}
-        prefs=prefs with {Profile=d.FolderName};MarkManualChoice();Save();
-    }
-    void Busy(bool busy)
-    {
-        updating=busy; if(busy){selectionRevision++; if(detecting)DiscoveryLine.Text="Автопоиск приостановлен. Можно повторить после обновления.";}
-        FindFoldersButton.IsEnabled=!busy&&!detecting; FolderChoices.IsEnabled=ChooseFoldersButton.IsEnabled=!busy;
-        LauncherButton.IsEnabled=GameButton.IsEnabled=ProfileButton.IsEnabled=!busy;
-        if(busy) UpdateButton.IsEnabled=RollbackButton.IsEnabled=OfflineButton.IsEnabled=false;
-        else RenderSettings();
-    }
-    internal void AppRecoveryMessage(string message) => StatusLine.Text=message;
-    internal void AppRolledBack() => StatusLine.Text="Новая версия лаунчера не запустилась. Возвращена прежняя.";
-    async void LauncherClick(object s,RoutedEventArgs e)
-    {
-        Busy(true);DownloadProgress.Value=0;
-        StatusLine.Text="Проверяем подписанное обновление лаунчера…";
-        try
-        {
-            var executable=Environment.ProcessPath??throw new UpdateException("Не найден исполняемый файл лаунчера.");
-            using var feed=new ReleaseTransport(trust.Repository,trust.PublicKey);
-            var (release,signed)=await feed.LatestLauncherAsync(App.CurrentVersion,LauncherUpdate.Floor(executable),default);
-            var question=$"CoopLab Updater {App.CurrentVersion} → {release.Version}\nРазмер: {release.Bytes/(1024.0*1024):0.#} МБ\n\n{release.Notes}\n\nСкачать и перезапустить только лаунчер? RimWorld не изменится.";
-            if(MessageBox.Show(this,question,"Обновить лаунчер",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
-            { StatusLine.Text="Лаунчер не изменён.";return; }
-            StatusLine.Text="Скачиваем и проверяем новую версию лаунчера…";DownloadProgress.IsIndeterminate=true;
-            var bytes=await feed.LauncherAsync(release,default);
-            var ticket=await Task.Run(()=>LauncherUpdate.Prepare(executable,signed,bytes,trust.PublicKey,App.CurrentVersion));
-            StatusLine.Text="Перезапускаем лаунчер. RimWorld не изменится.";
-            await LauncherUpdate.StartHelperAsync(ticket);
-            Application.Current.Shutdown();
-        }
-        catch(Exception ex){StatusLine.Text="Лаунчер: "+Explain(ex,"Лаунчер не обновлён.");}
-        finally{DownloadProgress.IsIndeterminate=false;Busy(false);}
-    }
-    async void UpdateClick(object s,RoutedEventArgs e)
-    {
-        await InstallAsync(null);
-    }
-    async void OfflineClick(object s,RoutedEventArgs e)
-    {
-        var dialog=new OpenFileDialog{Title="Подписанный архив CoopLab",Filter="ZIP-архив|*.zip",CheckFileExists=true};
-        if(dialog.ShowDialog(this)==true)await InstallAsync(dialog.FileName);
-    }
-    async Task InstallAsync(string? path)
-    {
-        Busy(true);DownloadProgress.Value=0;
-        StatusLine.Text="Проверяем подписанный каталог…";
-        try
-        {
-            using var feed=new ReleaseTransport(trust.Repository,trust.PublicKey);
-            using var local=path is null?null:await Task.Run(()=>new LocalPackage(path,trust.PublicKey,"test"));
-            var release=local?.Release??await feed.LatestAsync("test",default);
-            ReleaseTitle.Text=release.Name;
-            AvailableVersion.Text="Доступно: "+release.Name;
-            Changelog.Text=release.Notes;
-            StatusLine.Text="Проверяем версию Steam/GOG и порядок модов…";
-            var roots=new Roots(prefs.Game,prefs.Profile);
-            var plan=await Task.Run(()=>engine.Preflight(release,roots));
-            StoreLine.Text=(plan.Platform=="steam"?"Steam":"GOG")+" / "+release.GameVersion;
-            if(plan.AlreadyInstalled)
-            {
-                CurrentVersion.Text="Установлено: "+release.Name;
-                StatusLine.Text="Файлы и порядок модов совпадают. Скачивать ничего не нужно.";
-                DownloadProgress.Value=1;return;
-            }
-            CurrentVersion.Text=$"Подходит исходный порядок: {release.BeforeOrder.Length} модов";
-            var changed=plan.Files.Where(x=>!Wire.HashEquals(x.HashBefore,x.Rule.Sha256)).ToArray();
-            AvailableVersion.Text=$"Доступно: {release.Name} / {changed.Sum(x=>x.Rule.Bytes)/1024.0:0.#} КиБ";
-            var progress=new Progress<UpdateProgress>(p=>{StatusLine.Text=p.Message;DownloadProgress.Value=p.Total>0?p.Current/(double)p.Total:0;});
-            await Task.Run(()=>engine.ApplyAsync(plan,(f,ct)=>local is null?feed.BlobAsync(release,f,ct):local.BlobAsync(f,ct),progress,default));
-            CurrentVersion.Text="Установлено: "+release.Name;
-            StatusLine.Text="Готово. Запускай RimWorld обычным способом.";
-            DownloadProgress.Value=1;
-        }
-        catch(Exception ex){StatusLine.Text="Модпак (TEST): "+Explain(ex,"Обновить не удалось.");}
+        }catch(Exception ex){Error(ex);if(File.Exists(Path.Combine(home,"Missing.txt")))OpenHomeButton();}
         finally{Busy(false);}
     }
-    async void RollbackClick(object s,RoutedEventArgs e)
+    public void AppRolledBack()=>AppRecoveryMessage("Предыдущая версия лаунчера восстановлена.");
+    public void AppRecoveryMessage(string text)=>Detail.Text=text;
+    async void Upgrade(object s,RoutedEventArgs e)
     {
-        Busy(true);
-        try
-        {
-            var roots=new Roots(prefs.Game,prefs.Profile);
-            string? last=await Task.Run(()=>engine.LatestRollback(roots));
-            if(last is null){StatusLine.Text="В этом профиле нет резервной копии.";return;}
-            if(MessageBox.Show(this,"Вернуть файлы до последнего обновления? Сейвы не изменятся.","CoopLab",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
-            await Task.Run(()=>engine.Rollback(roots,last));
-            StatusLine.Text="Файлы до обновления восстановлены. Сейвы не изменены.";
-            CurrentVersion.Text="Версия возвращена из резервной копии.";
-            DownloadProgress.Value=0;
-        }
-        catch(Exception ex){StatusLine.Text=Explain(ex,"Откат не выполнен.");}
+        active=new();var ct=active.Token;Busy(true);
+        try{
+            State.Text="Проверяю версию лаунчера…";Detail.Text="Сверяю цифровую подпись.";
+            string exe=Environment.ProcessPath!;
+            using var feed=new ReleaseTransport(trust.Repository,trust.PublicKey);
+            var (release,signed)=await feed.LatestLauncherAsync(App.CurrentVersion,LauncherUpdate.Floor(exe),ct);
+            if(MessageBox.Show(this,$"Установить {release.Version} и перезапустить лаунчер?\n\n{release.Notes}","CoopLab",MessageBoxButton.YesNo)!=MessageBoxResult.Yes){
+                State.Text="Лаунчер не изменён";Detail.Text="Установлена версия "+App.CurrentVersion;return;
+            }
+            var data=await feed.LauncherAsync(release,ct);
+            var session=await Task.Run(()=>LauncherUpdate.Prepare(exe,signed,data,trust.PublicKey,App.CurrentVersion),ct);
+            await LauncherUpdate.StartHelperAsync(session);
+            Busy(false);Application.Current.Shutdown();
+        }catch(UpdateException ex)when(ex.Message.Contains("Новой версии")){
+            State.Text="Установлена последняя версия лаунчера";Detail.Text="CoopLab "+App.CurrentVersion;
+        }catch(Exception ex){Error(ex);}
         finally{Busy(false);}
     }
-    static string Explain(Exception ex,string title)=>ex switch
-    {
-        UpdateException x=>x.Message,
-        HttpRequestException=>title+" Нет доступа к GitHub. Проверь соединение и повтори.",
-        OperationCanceledException=>title+" Истекло время ожидания.",
-        UnauthorizedAccessException=>title+" У этой папки нет доступа на запись.",
-        IOException=>title+" Один из файлов занят, недоступен или повреждён.",
-        _=>title+" Проверь папки и версию игры."
-    };
-
-    sealed record Preferences(string Game,string Profile);
 }

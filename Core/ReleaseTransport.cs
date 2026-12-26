@@ -9,10 +9,11 @@ public sealed class ReleaseTransport : IDisposable
     {Timeout=TimeSpan.FromSeconds(45)};
     readonly Uri? baseUri;
     readonly string key;
+    readonly string repo;
 
     public ReleaseTransport(string repository,string publicKey)
     {
-        key=publicKey;
+        key=publicKey;repo=repository;
         if(!string.IsNullOrEmpty(repository))
         {
             var p=repository.Split('/');
@@ -21,20 +22,11 @@ public sealed class ReleaseTransport : IDisposable
         }
     }
 
-    public async Task<Release> LatestAsync(string channel,CancellationToken ct)
-    {
-        if(channel is not("test" or "stable")||baseUri is null||string.IsNullOrWhiteSpace(key))
-            throw new UpdateException("Канал обновлений пока не настроен.");
-        var payload=await ReadAsync(new(baseUri,channel+"/channel.json"),Wire.MaxManifest,ct).ConfigureAwait(false);
-        var release=Wire.Verify(payload,key);
-        if(release.Channel!=channel)throw new UpdateException("Каталог не из выбранного канала.");
-        return release;
-    }
     public async Task<(AppRelease Release,byte[] Signed)> LatestLauncherAsync(Version current,Version? floor,CancellationToken ct)
     {
         if(baseUri is null||string.IsNullOrWhiteSpace(key))
             throw new UpdateException("Канал лаунчера пока не настроен.");
-        var payload=await ReadAsync(new(baseUri,"app-channel/launcher.json"),Wire.MaxManifest,ct).ConfigureAwait(false);
+        var payload=await Install.Catalog(repo,ct,true).ConfigureAwait(false);
         return (LauncherUpdate.Verify(payload,key,current,floor),payload);
     }
     public Task<byte[]> LauncherAsync(AppRelease release,CancellationToken ct)
@@ -44,12 +36,7 @@ public sealed class ReleaseTransport : IDisposable
             throw new UpdateException("Недопустимый адрес файла лаунчера.");
         return ReadAsync(new(baseUri,$"app-v{release.Version}/{LauncherUpdate.ExecutableName}"),(int)release.Bytes,ct,TimeSpan.FromMinutes(8));
     }
-    public Task<byte[]> BlobAsync(Release r,FileRule f,CancellationToken ct)
-    {
-        if(baseUri is null||r.Version<1||!Safety.Segment(f.Blob)||f.Bytes is < 1 or > Wire.MaxBlob)
-            throw new UpdateException("Недопустимый адрес файла.");
-        return ReadAsync(new(baseUri,$"pack-v{r.Version}/{f.Blob}"),(int)f.Bytes,ct);
-    }
+    public Task<byte[]> Get(string path,int max,CancellationToken ct)=>ReadAsync(new(baseUri!,path),max,ct,TimeSpan.FromMinutes(8));
     async Task<byte[]> ReadAsync(Uri url,int max,CancellationToken ct,TimeSpan? delay=null)
     {
         if(baseUri is null||!url.AbsoluteUri.StartsWith(baseUri.AbsoluteUri,StringComparison.Ordinal))
@@ -59,7 +46,7 @@ public sealed class ReleaseTransport : IDisposable
         for(int hops=0;hops<3;hops++)
         {
             using var request=new HttpRequestMessage(HttpMethod.Get,url);
-            request.Headers.UserAgent.ParseAdd("CoopLab-Updater/0.2");
+            request.Headers.UserAgent.ParseAdd("CoopLab-Updater/1.0");
             using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,limit.Token).ConfigureAwait(false);
             if(response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
             {

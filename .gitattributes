@@ -1,0 +1,3 @@
+* text=auto eol=lf
+pack.json -text -diff
+launcher.json -text -diff

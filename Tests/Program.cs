@@ -1,339 +1,156 @@
 using CoopLab.Core;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-if(args is ["--read-only-probe",var trust,var envelope,var projection])return await DiscoveryProbe.ReadOnly(trust,envelope,projection);
-if(args is ["--project-discovery-reference",var cert,var signed,var output])return DiscoveryProbe.ProjectReference(cert,signed,output);
-var baseDir = Path.Combine(Path.GetTempPath(), "cooplab-fixture-" + Guid.NewGuid().ToString("N"));
-Directory.CreateDirectory(baseDir);
-try
-{
-    var suite = new List<(string, Func<Task>)>(); suite.AddRange(DiscoveryCases.Create(baseDir));
-    suite.Add(("Steam install, verify, no-op, rollback, private data untouched", async () =>
-    {
-        using var f = new Fixture(baseDir, "steam");
-        var p = f.Engine.Preflight(f.Pack, f.Profile);
-        Require(p.Platform == "steam" && p.Files.Count == 2 && !p.AlreadyInstalled);
-        var work = await f.Engine.ApplyAsync(p, f.Source, null, default);
-        Require(f.Engine.Preflight(f.Pack, f.Profile).AlreadyInstalled);
-        Require(File.ReadAllText(f.Save) == "KEEP" && File.ReadAllText(f.Private) == "KEEP");
-        f.Engine.Rollback(f.Profile, work);
-        Require(!f.Engine.Preflight(f.Pack,f.Profile).AlreadyInstalled);
-        Require(File.ReadAllText(f.Save) == "KEEP" && File.ReadAllText(f.Private) == "KEEP");
-        Require(!File.Exists(f.NewAbout));
-    }));
-    suite.Add(("GOG uses own pinned binaries", async () =>
-    {
-        using var f = new Fixture(baseDir,"gog");
-        Require(f.Engine.Preflight(f.Pack,f.Profile).Platform=="gog");
-        File.WriteAllText(Path.Combine(f.Profile.GameDirectory,"RimWorld.dll"),"not-pinned");
-        ExpectError(() => f.Engine.Preflight(f.Pack,f.Profile));
-        await Task.CompletedTask;
-    }));
-    suite.Add(("wrong baseline order refuses", async () =>
-    {
-        using var f = new Fixture(baseDir,"steam");
-        File.WriteAllText(f.Config,"<ModsConfigData><activeMods><li>other</li></activeMods></ModsConfigData>");
-        ExpectError(() => f.Engine.Preflight(f.Pack,f.Profile));
-        await Task.CompletedTask;
-    }));
-    suite.Add(("bad blob and interrupted download keep baseline", async () =>
-    {
-        using var f = new Fixture(baseDir,"steam");
-        f.Blobs["new"] = Encoding.UTF8.GetBytes("wrong bytes");
-        try { await f.Engine.ApplyAsync(f.Engine.Preflight(f.Pack,f.Profile),f.Source,null,default); throw new Exception("accepted tamper"); }
-        catch(UpdateException) {}
-        Require(File.ReadAllText(f.OldDll) == "old" && !File.Exists(f.NewAbout));
-    }));
-    suite.Add(("running game refuses write", async () =>
-    {
-        using var f = new Fixture(baseDir,"steam");
-        var p=f.Engine.Preflight(f.Pack,f.Profile);
-        f.IsRunning = true;
-        try { await f.Engine.ApplyAsync(p,f.Source,null,default); throw new Exception("accepted while running"); }
-        catch(UpdateException) {}
-        Require(File.ReadAllText(f.OldDll) == "old" && !File.Exists(f.NewAbout));
-    }));
-    suite.Add(("blocks traversal and arbitrary DLL replacement", async () =>
-    {
-        using var f = new Fixture(baseDir,"steam");
-        var rule=f.Pack.Files[0];
-        ExpectError(() => f.Engine.Preflight(f.Pack with {Files=[rule with {RelativePath="../RimWorld.dll"}]},f.Profile));
-        ExpectError(() => f.Engine.Preflight(f.Pack with {Files=[rule with {RelativePath="Assemblies/RimWorld.dll"}]},f.Profile));
-        await Task.CompletedTask;
-    }));
-    suite.Add(("signature authenticates exact envelope bytes", async () =>
-    {
-        using var f = new Fixture(baseDir,"steam");
-        using var rsa = RSA.Create(2048);
-        var payload=JsonSerializer.SerializeToUtf8Bytes(f.Pack,Wire.Json);
-        byte[] sig=rsa.SignData(payload,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
-        byte[] env=JsonSerializer.SerializeToUtf8Bytes(new Envelope(Convert.ToBase64String(payload),Convert.ToBase64String(sig)),Wire.Json);
-        var trusted=Wire.Verify(env,rsa.ExportSubjectPublicKeyInfoPem());
-        Require(trusted.Version==f.Pack.Version);
-        sig[0] ^= 0x80;
-        env=JsonSerializer.SerializeToUtf8Bytes(new Envelope(Convert.ToBase64String(payload),Convert.ToBase64String(sig)),Wire.Json);
-        ExpectError(() => Wire.Verify(env,rsa.ExportSubjectPublicKeyInfoPem()));
-        await Task.CompletedTask;
-    }));
-    suite.Add(("replayed older signed catalog is rejected even after explicit rollback", async () =>
-    {
-        using var f=new Fixture(baseDir,"steam");
-        var work=await f.Engine.ApplyAsync(f.Engine.Preflight(f.Pack,f.Profile),f.Source,null,default);
-        f.Engine.Rollback(f.Profile,work);
-        ExpectError(()=>f.Engine.Preflight(f.Pack with {Version=2},f.Profile));
-        Require(!f.Engine.Preflight(f.Pack,f.Profile).AlreadyInstalled);
-    }));
-    suite.Add(("cancellation after one write restores old profile", async () =>
-    {
-        using var f=new Fixture(baseDir,"steam");
-        using var cts=new CancellationTokenSource();
-        var p=f.Engine.Preflight(f.Pack,f.Profile);
-        var progress=new InlineProgress(x=>{if(x.Message=="Установка проверенных файлов"&&x.Current==0)cts.Cancel();});
-        try{await f.Engine.ApplyAsync(p,f.Source,progress,cts.Token);throw new Exception("accepted cancellation");}
-        catch(OperationCanceledException){}
-        Require(await File.ReadAllTextAsync(f.OldDll)=="old"&&!File.Exists(f.NewAbout));
-        Require(f.Engine.LatestRollback(f.Profile) is null&&!f.Engine.Preflight(f.Pack,f.Profile).AlreadyInstalled);
-    }));
-    suite.Add(("pending recovery removes only its owned temporary file", async () =>
-    {
-        using var f=new Fixture(baseDir,"steam");
-        var work=await f.Engine.ApplyAsync(f.Engine.Preflight(f.Pack,f.Profile),f.Source,null,default);
-        var receipt=Path.Combine(work,"receipt.json");
-        var j=Wire.Parse<Journal>(File.ReadAllBytes(receipt)) with {State="pending"};
-        File.WriteAllBytes(receipt,JsonSerializer.SerializeToUtf8Bytes(j,Wire.Json));
-        var tmp=f.NewAbout+".cooplab-"+j.Id+".tmp";
-        File.WriteAllText(tmp,"unfinished");
-        f.Engine.Rollback(f.Profile,work);
-        Require(!File.Exists(tmp)&&!f.Engine.Preflight(f.Pack,f.Profile).AlreadyInstalled);
-    }));
-    suite.Add(("foreign runtime pin only witnesses and never writes", async () =>
-    {
-        using var f=new Fixture(baseDir,"steam");
-        var pin=f.Pack.ReadOnlyPins[0];
-        var path=Path.Combine(f.Profile.GameDirectory,"Mods",pin.PackageId,pin.RelativePath);
-        File.WriteAllText(path,"mutated base provider");
-        ExpectError(()=>f.Engine.Preflight(f.Pack,f.Profile));
-        Require(File.ReadAllText(path)=="mutated base provider"&&File.ReadAllText(f.OldDll)=="old");
-        await Task.CompletedTask;
-    }));
-    suite.Add(("signed offline ZIP uses same guard and refuses extra entries", async () =>
-    {
-        using var f=new Fixture(baseDir,"steam");
-        using var rsa=RSA.Create(2048);
-        var payload=JsonSerializer.SerializeToUtf8Bytes(f.Pack,Wire.Json);
-        byte[] sig=rsa.SignData(payload,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
-        byte[] env=JsonSerializer.SerializeToUtf8Bytes(new Envelope(Convert.ToBase64String(payload),Convert.ToBase64String(sig)),Wire.Json);
-        var bundle=Path.Combine(baseDir,"signed.zip");
-        void Create(bool extra)
-        {
-            using var io=File.Create(bundle);
-            using var archive=new System.IO.Compression.ZipArchive(io,System.IO.Compression.ZipArchiveMode.Create);
-            void Store(string name,byte[] b){ using var entry=archive.CreateEntry(name).Open();entry.Write(b); }
-            Store("channel.json",env);
-            foreach(var kv in f.Blobs)Store("pack-v3/"+kv.Key,kv.Value);
-            if(extra)Store("fake.exe",[1]);
-        }
-        Create(false);
-        using(var pack=new LocalPackage(bundle,rsa.ExportSubjectPublicKeyInfoPem(),"test"))
-        {
-            var work=await f.Engine.ApplyAsync(f.Engine.Preflight(pack.Release,f.Profile),pack.BlobAsync,null,default);
-            f.Engine.Rollback(f.Profile,work);
-        }
-        Create(true);
-        ExpectError(()=>{using var pack=new LocalPackage(bundle,rsa.ExportSubjectPublicKeyInfoPem(),"test");});
-    }));
-    suite.Add(("launcher version, exact signed bytes and tamper gates", async () =>
-    {
-        using var rsa=RSA.Create(2048);
-        var app=new AppRelease(1,"cooplab-app","0.2.1","Test",3,Wire.Sha(Encoding.UTF8.GetBytes("new")));
-        byte[] sig(AppRelease r) {
-            var b=JsonSerializer.SerializeToUtf8Bytes(r,Wire.Json);
-            return JsonSerializer.SerializeToUtf8Bytes(new Envelope(Convert.ToBase64String(b),
-                Convert.ToBase64String(rsa.SignData(b,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1))),Wire.Json);
-        }
-        var k=rsa.ExportSubjectPublicKeyInfoPem();
-        var e=sig(app);Require(LauncherUpdate.Verify(e,k,new Version(0,2,0),null)==app);
-        ExpectError(()=>LauncherUpdate.Verify(e,k,new Version(0,2,1),null));
-        ExpectError(()=>LauncherUpdate.Verify(e,k,new Version(0,2,0),new Version(0,2,2)));
-        using var different=RSA.Create(2048);
-        ExpectError(()=>LauncherUpdate.Verify(e,different.ExportSubjectPublicKeyInfoPem(),new Version(0,2,0),null));
-        ExpectError(()=>LauncherUpdate.Verify(sig(app with {Bytes=LauncherUpdate.MaxExecutable+1}), k,new Version(0,2,0),null));
-        ExpectError(()=>LauncherUpdate.Verify(sig(app with {Version="../other.exe"}), k,new Version(0,2,0),null));
-        await Task.CompletedTask;
-    }));
-    suite.Add(("launcher atomic replacement health success and rollback failure", async () =>
-    {
-        var home=Path.Combine(baseDir,"app-atomic");Directory.CreateDirectory(home);
-        var app=Path.Combine(home,"CoopLab.Updater.exe");File.WriteAllText(app,"old");
-        var expected=Wire.ShaFile(app);
-        var release=new AppRelease(1,"cooplab-app","0.2.1","New",3,Wire.Sha(Encoding.UTF8.GetBytes("new")));
-        var broken=LauncherUpdate.CreateSession(app,"partial");
-        File.WriteAllText(broken.Candidate,"ne");
-        try{await LauncherUpdate.AtomicSwapAsync(broken,expected,release,()=>Task.FromResult(true));throw new Exception("accepted partial");}
-        catch(UpdateException){}
-        Require(File.ReadAllText(app)=="old");
-        var fail=LauncherUpdate.CreateSession(app,"broken-health");
-        File.WriteAllText(fail.Candidate,"new");
-        try{await LauncherUpdate.AtomicSwapAsync(fail,expected,release,()=>Task.FromResult(false));throw new Exception("no rollback");}
-        catch(UpdateException){}
-        Require(File.ReadAllText(app)=="old");
-        var success=LauncherUpdate.CreateSession(app,"healthy");
-        File.WriteAllText(success.Candidate,"new");
-        await LauncherUpdate.AtomicSwapAsync(success,expected,release,()=>Task.FromResult(true));
-        Require(File.ReadAllText(app)=="new"&&File.ReadAllText(success.Backup)=="old");
-        ExpectError(()=>LauncherUpdate.CreateSession(Path.Combine(home,"other.exe"),"invalid"));
-        ExpectError(()=>LauncherUpdate.CreateSession(app,"../unsafe"));
-    }));
-    suite.Add(("launcher interrupted swap recovers or finalizes from durable signed ticket", async () =>
-    {
-        using var rsa=RSA.Create(2048);
-        var publicKey=rsa.ExportSubjectPublicKeyInfoPem();
-        var next=new Version(0,2,1);var old=new Version(0,2,0);
-        foreach(var mode in new[]{"autofinish", "recover-helper", "bad-backup", "bad-ticket", "before-swap"}){
-            var home=Path.Combine(baseDir,mode);Directory.CreateDirectory(home);
-            var app=Path.Combine(home,LauncherUpdate.ExecutableName);File.WriteAllText(app,"old");
-            var oldHash=Wire.ShaFile(app);
-            var r=new AppRelease(1,"cooplab-app","0.2.1","Test",3,Wire.Sha(Encoding.UTF8.GetBytes("new")));
-            var bytes=JsonSerializer.SerializeToUtf8Bytes(r,Wire.Json);
-            var signed=JsonSerializer.SerializeToUtf8Bytes(new Envelope(Convert.ToBase64String(bytes),
-               Convert.ToBase64String(rsa.SignData(bytes,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1))),Wire.Json);
-            var s=LauncherUpdate.CreateSession(app,"interrupt");
-            File.Copy(app,s.Helper);File.WriteAllText(s.Candidate,"new");
-            File.WriteAllBytes(s.Ticket,JsonSerializer.SerializeToUtf8Bytes(new LauncherTicket(42,1,oldHash,Convert.ToBase64String(signed)),Wire.Json));
-            LauncherUpdate.BeginPending(s);
-            if(mode!="before-swap")File.Replace(s.Candidate,s.Target,s.Backup,false);
-            if(mode=="bad-ticket"){
-                var malicious=new LauncherTicket(42,1,oldHash,Convert.ToBase64String(Encoding.UTF8.GetBytes("{}")));
-                File.WriteAllBytes(s.Ticket,JsonSerializer.SerializeToUtf8Bytes(malicious,Wire.Json));
-                ExpectError(()=>LauncherUpdate.RecoverInterruptedHelper(s.Helper,publicKey,old));
-                Require(File.ReadAllText(app)=="new"&&File.Exists(Path.Combine(s.Root,"pending.txt")));
-                continue;
-            }
-            if(mode=="autofinish"){
-                Require(LauncherUpdate.FinishInterruptedStartup(app,publicKey,next));
-                Require(LauncherUpdate.Floor(app)==next&&File.ReadAllText(s.Backup)=="old");
-            }else if(mode=="recover-helper"){
-                Require(LauncherUpdate.RecoverInterruptedHelper(s.Helper,publicKey,old));
-                Require(Wire.ShaFile(app)==oldHash);
-            }else if(mode=="bad-backup"){
-                File.WriteAllText(s.Backup,"wrong");
-                ExpectError(()=>LauncherUpdate.RecoverInterruptedHelper(s.Helper,publicKey,old));
-                Require(File.ReadAllText(app)=="new"&&File.Exists(Path.Combine(s.Root,"pending.txt")));
-                continue;
-            }else{
-                Require(!LauncherUpdate.FinishInterruptedStartup(app,publicKey,old));
-                Require(Wire.ShaFile(app)==oldHash);
-            }
-            Require(!File.Exists(Path.Combine(s.Root,"pending.txt")));
-        }
-        await Task.CompletedTask;
-    }));
-    suite.Add(("same-order paired update rejects mixed versions and recovers pending journal", async () =>
-    {
-        using var f=new Fixture(baseDir,"steam");
-        await f.Engine.ApplyAsync(f.Engine.Preflight(f.Pack,f.Profile),f.Source,null,default);
-        var original=File.ReadAllText(f.NewAbout);
-        var next=original.Replace("</ModMetaData>","<name>new</name></ModMetaData>");
-        f.Blobs["pair-one"]=Encoding.UTF8.GetBytes("next");
-        f.Blobs["pair-two"]=Encoding.UTF8.GetBytes(next);
-        var pair=f.Pack with {
-            Version=5, MinLauncherVersion="0.2.1",BeforeOrder=f.Pack.AfterOrder,
-            Files=[f.Pack.Files[0] with {BeforeSha256=Wire.ShaFile(f.OldDll),Sha256=Wire.Sha(f.Blobs["pair-one"]),Bytes=4,Blob="pair-one"},
-                f.Pack.Files[1] with {NewDirectory=null,BeforeSha256=Wire.ShaFile(f.NewAbout),Sha256=Wire.Sha(f.Blobs["pair-two"]),Bytes=f.Blobs["pair-two"].Length,Blob="pair-two"}]};
-        ExpectError(()=>f.Engine.Preflight(pair with {MinLauncherVersion="999.0.0"},f.Profile));
-        File.WriteAllText(f.OldDll,"next");
-        ExpectError(()=>f.Engine.Preflight(pair,f.Profile));
-        File.WriteAllText(f.OldDll,"new");
-        File.WriteAllText(f.NewAbout,next);
-        ExpectError(()=>f.Engine.Preflight(pair,f.Profile));
-        File.WriteAllText(f.NewAbout,original);
-        var work=await f.Engine.ApplyAsync(f.Engine.Preflight(pair,f.Profile),f.Source,null,default);
-        Require(f.Engine.Preflight(pair,f.Profile).AlreadyInstalled);
-        var receipt=Path.Combine(work,"receipt.json");
-        var j=Wire.Parse<Journal>(File.ReadAllBytes(receipt)) with {State="pending"};
-        File.WriteAllBytes(receipt,JsonSerializer.SerializeToUtf8Bytes(j,Wire.Json));
-        File.WriteAllText(f.NewAbout,original);
-        ExpectError(()=>f.Engine.Preflight(pair,f.Profile));
-        f.Engine.Rollback(f.Profile,work);
-        Require(!f.Engine.Preflight(pair,f.Profile).AlreadyInstalled&&File.ReadAllText(f.OldDll)=="new"&&File.ReadAllText(f.NewAbout)==original);
-    }));
-    foreach(var (name,run) in suite){ await run(); Console.WriteLine("PASS "+name); }
-    Console.WriteLine($"{suite.Count}/{suite.Count} PASS");
+void Assert(bool good,string message){if(!good)throw new Exception(message);}
+async Task Reject(Func<Task> action){
+    try{await action();}
+    catch(Exception e)when(e is UpdateException or IOException or CryptographicException or OperationCanceledException){return;}
+    throw new Exception("Unexpected success");
 }
-finally { Directory.Delete(baseDir, true); }
-
-static void Require(bool good) { if(!good) throw new Exception("assertion failed"); }
-static void ExpectError(Action run) { try { run(); } catch(UpdateException){return;} throw new Exception("expected rejection"); }
-
-return 0;
-
-sealed class Fixture : IDisposable
-{
-    public Roots Profile {get;}
-    public Release Pack {get;}
-    public Engine Engine {get;}
-    public bool IsRunning;
-    public string Config {get;}
-    public string OldDll {get;}
-    public string NewAbout {get;}
-    public string Save {get;}
-    public string Private {get;}
-    public Dictionary<string,byte[]> Blobs {get;} = new(StringComparer.Ordinal);
-    public Task<byte[]> Source(FileRule rule, CancellationToken ct) => Task.FromResult(Blobs[rule.Blob]);
-    public Fixture(string baseDir, string platform)
-    {
-        var path = Path.Combine(baseDir, Guid.NewGuid().ToString("N"));
-        Profile = new(Path.Combine(path,"Game"), Path.Combine(path,"Profile"));
-        void Put(string absolute,string value){Directory.CreateDirectory(Path.GetDirectoryName(absolute)!);File.WriteAllText(absolute,value);}
-        Engine = new Engine(() => IsRunning);
-        Put(Path.Combine(Profile.GameDirectory,"RimWorld.exe"), "fake"); Put(Path.Combine(Profile.GameDirectory,"Version.txt"),"1.7.5041 rev1065");
-        Put(Path.Combine(Profile.GameDirectory,"Data","Core","About","About.xml"),"<ModMetaData/>");
-        foreach(var dlc in new[]{"Royalty","Ideology","Biotech","Anomaly","Odyssey"}) Put(Path.Combine(Profile.GameDirectory,"Data",dlc,"About","About.xml"),"<ModMetaData/>");
-        var engines = new List<EngineStore>();
-        foreach(var store in new[]{"steam","gog"})
-        {
-            var pins=new List<EnginePin>();
-            foreach(var name in new[]{"Assembly-CSharp.dll","RimWorld.dll","UnityStubs.dll"})
-            {
-                var value=store+name;
-                if(store==platform) Put(Path.Combine(Profile.GameDirectory,name),value);
-                pins.Add(new(name,value.Length, Hash(value)));
-            }
-            engines.Add(new(store,pins.ToArray()));
-        }
-        var dir=Path.Combine(Profile.GameDirectory,"Mods","ActualPacketBOnDisk");
-        Put(Path.Combine(dir,"About","About.xml"),"<ModMetaData><packageId>cooplabaudit.packetb.candidate</packageId></ModMetaData>");
-        OldDll=Path.Combine(dir,"1.7","Assemblies","CoopLab.PacketB.dll"); Put(OldDll,"old");
-        NewAbout=Path.Combine(Profile.GameDirectory,"Mods","CoopLab-Witness","About","About.xml");
-        Config=Path.Combine(Profile.ProfileDirectory,"Config","ModsConfig.xml");
-        string[] old=["ludeon.rimworld","brrainz.harmony","rwmt.multiplayer","cooplabaudit.packetb.candidate"];
-        var pins2=new List<ModPin>();
-        foreach(var (id,rel) in new (string,string)[]{
-            ("brrainz.harmony","1.7/Assemblies/0Harmony.dll"),
-            ("rwmt.multiplayer","1.7/Assemblies/0MultiplayerAPI.dll"),
-            ("rwmt.multiplayer","1.7/Assemblies/MultiplayerLoader.dll"),
-            ("rwmt.multiplayer","1.7/AssembliesCustom/Multiplayer.dll"),
-            ("rwmt.multiplayer","1.7/AssembliesCustom/MultiplayerCommon.dll")})
-        {
-            var mod=Path.Combine(Profile.GameDirectory,"Mods",id);
-            Put(Path.Combine(mod,"About","About.xml"),"<ModMetaData><packageId>"+id+"</packageId></ModMetaData>");
-            Put(Path.Combine(mod,rel),id+rel);
-            pins2.Add(new(id,rel,Hash(id+rel)));
-        }
-        string[] next=[..old,"cooplab.abi.startupwitness.r3"];
-        Put(Config,"<ModsConfigData><version>1.7</version><activeMods>"+string.Concat(old.Select(x=>"<li>"+x+"</li>"))+"</activeMods><knownExpansions /></ModsConfigData>");
-        Save=Path.Combine(Profile.ProfileDirectory,"Saves","save.rws"); Put(Save,"KEEP");
-        Private=Path.Combine(Profile.ProfileDirectory,"Config","Prefs.xml"); Put(Private,"KEEP");
-        const string about="<ModMetaData><packageId>cooplab.abi.startupwitness.r3</packageId></ModMetaData>";
-        Blobs["new"]=Encoding.UTF8.GetBytes("new"); Blobs["about"]=Encoding.UTF8.GetBytes(about);
-        Pack=new(1,3,"R3","test","Тест","1.7.5041 rev1065",engines.ToArray(),old,next,
-        [new("cooplabaudit.packetb.candidate","1.7/Assemblies/CoopLab.PacketB.dll",null,Hash("old"),Hash("new"),3,"new"),
-         new("cooplab.abi.startupwitness.r3","About/About.xml","CoopLab-Witness",null,Hash(about),Encoding.UTF8.GetByteCount(about),"about")],pins2.ToArray());
+Version ver=new(1,0,0);
+if(args is ["locate"]&&OperatingSystem.IsWindows()){
+    var found=WindowsFolderDiscovery.Detect();
+    Console.WriteLine(JsonSerializer.Serialize(found,Wire.Json));return;
+}
+if(args is ["detect"]&&OperatingSystem.IsWindows()){
+    var result=WindowsFolderDiscovery.Detect();
+    Console.WriteLine($"Game {result.Game}, Steam {result.SteamGame}, profile {result.SteamProfile}, options {result.HasSteamOptions}, {result.Sources.Length} sources");
+    return;
+}
+if(args is ["swap",var oldApp,var newApp]){
+    var path=Path.GetFullPath(oldApp);
+    var key=JsonDocument.Parse(File.ReadAllBytes("App/ReleaseTrust.json")).RootElement.GetProperty("publicKey").GetString()!;
+    var envelope=File.ReadAllBytes("launcher.json");
+    var current=new Version(0,2,2);
+    var next=LauncherUpdate.Verify(envelope,key,current,null);
+    var digest=Wire.ShaFile(path);
+    var detached=LauncherUpdate.Prepare(path,envelope,File.ReadAllBytes(newApp),key,current);
+    await Reject(()=>LauncherUpdate.AtomicSwapAsync(detached,digest,next,()=>Task.FromResult(false)));
+    Assert(Wire.ShaFile(path)==digest,"rollback failed");
+    detached=LauncherUpdate.Prepare(path,envelope,File.ReadAllBytes(newApp),key,current);
+    await LauncherUpdate.AtomicSwapAsync(detached,digest,next,()=>Task.FromResult(true));
+    Assert(Wire.ShaFile(path)==next.Sha256,"swap failed");
+    Console.WriteLine("Signed EXE and rollback verified in scratch.");return;
+}
+if(args is ["compare",var source,var profilePath,var staging]){
+    var path=Path.GetFullPath(staging);
+    var key=JsonDocument.Parse(File.ReadAllBytes("App/ReleaseTrust.json")).RootElement.GetProperty("publicKey").GetString()!;
+    var pack=Wire.VerifySigned<Pack>(File.ReadAllBytes(Path.Combine(path,"Game","cooplab.signed")),key);
+    pack.Validate(1,ver);
+    var local=new Ready(Path.Combine(path,"Game"),path,Pack.Detect(source,pack.Game),pack);
+    pack.Check(local.Game,Path.Combine(path,"Config"),default);
+    pack.CheckOriginal(source,profilePath,local,default);
+    Console.WriteLine($"Read-only verified build {pack.Build} and original: {pack.Parts.Sum(b=>b.Count)} files, {pack.Order.Length} IDs");
+    return;
+}
+if(args is [var gamePath,var dir,var target,var trust,..]){
+    var config=JsonDocument.Parse(File.ReadAllBytes(trust)).RootElement;
+    var publicKey=config.GetProperty("publicKey").GetString()!;
+    var repo=config.GetProperty("repository").GetString()!;
+    using var http=new ReleaseTransport(repo,publicKey);
+    var signedPack=dir=="web"?await Install.Catalog(repo,default):File.ReadAllBytes(Path.Combine(dir,"pack.json"));
+    var release=Wire.VerifySigned<Pack>(signedPack,publicKey);
+    var instance=new Install(target,publicKey,ver);
+    int reads=0;
+    var result=await instance.Sync(gamePath,signedPack,(b,ct)=>{
+        reads++;
+        if(dir=="web"||!File.Exists(Path.Combine(dir,b.Hash+".zip")))return http.Get($"full-{b.Build}/{b.Hash}.zip",b.Bytes,ct);
+        return File.ReadAllBytesAsync(Path.Combine(dir,b.Hash+".zip"),ct);
+    },(s,n)=>Console.WriteLine($"{n}% {s}"),default);
+    if(args.Length==5){
+        release.CheckOriginal(gamePath,args[4],result,default);Console.WriteLine("Steam profile matched.");
     }
-    static string Hash(string s)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
-    public void Dispose(){}
+    Console.WriteLine($"{result.Store} {result.Release.Order.Length} IDs, {release.Parts.Sum(b=>b.Count)} files verified, {reads} fetches, args {result.Command().ArgumentList[0]}");
+    return;
 }
+using var signer=RSA.Create(2048);
+string pub=signer.ExportSubjectPublicKeyInfoPem();
+byte[] Sign(object thing){
+    var bytes=JsonSerializer.SerializeToUtf8Bytes(thing,Wire.Json);
+    var signature=signer.SignData(bytes,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+    return JsonSerializer.SerializeToUtf8Bytes(new Envelope(Convert.ToBase64String(bytes),Convert.ToBase64String(signature)),Wire.Json);
+}
+var root=Directory.CreateTempSubdirectory("cooplab-test-").FullName;
+try{
+    var app=new AppRelease(1,"cooplab-app","1.1.0","",4,Wire.Sha([1,2,3,4]));
+    Assert(LauncherUpdate.Verify(Sign(app),pub,ver,null)==app,"app signature");
+    await Reject(()=>Task.FromResult(LauncherUpdate.Verify(Sign(app),pub,ver,new Version(2,0,0))));
+    foreach(var bad in new[]{"Mods/../x","Mods/a/b:stream","Config/Prefs.xml","Mods/x/NUL.txt","Mods/x/a\\b","/Mods/x/b"})
+        await Reject(()=>Task.FromResult(Pack.Target(root,bad)));
+    var game=Path.Combine(root,"игра с пробелами");
+    void Write(string rel,string text){
+        var path=Path.Combine(game,rel);Directory.CreateDirectory(Path.GetDirectoryName(path)!);File.WriteAllText(path,text);
+    }
+    Write("RimWorld.exe","stub");
+    Write("Version.txt","test");
+    Write("Mods/own/file","original");
+    string About(string id)=>"<ModMetaData><packageId>"+id+"</packageId></ModMetaData>";
+    foreach(var d in Pack.Dlc)Write("Data/"+d+"/About/About.xml",About(Pack.Official(d)));
+    var ids=Pack.Dlc.Select(Pack.Official).Append("local.patch").ToArray();
+    var entries=new Dictionary<string,string>{
+        ["Config/ModsConfig.xml"]="<ModsConfigData><activeMods>"+string.Concat(ids.Select(x=>"<li>"+x+"</li>"))+"</activeMods></ModsConfigData>",
+        ["Mods/patch/About/About.xml"]=About("local.patch"),
+        ["Mods/patch/Assemblies/patch.dll"]="test"
+    };
 
-sealed class InlineProgress(Action<UpdateProgress> action) : IProgress<UpdateProgress> { public void Report(UpdateProgress value)=>action(value); }
+    byte[] data;
+    using(var ms=new MemoryStream()){
+        using(var z=new ZipArchive(ms,ZipArchiveMode.Create,true)){
+            foreach(var pair in entries){using var s=z.CreateEntry(pair.Key).Open();s.Write(Encoding.UTF8.GetBytes(pair.Value));}
+        }
+        data=ms.ToArray();
+    }
+    var block=new Block(1,Wire.Sha(data),data.Length,Pack.Stamp(entries.Select(e=>(e.Key,Wire.Sha(Encoding.UTF8.GetBytes(e.Value))))),entries.Count,entries.Values.Sum(x=>x.Length));
+    var pins=new[]{"Assembly-CSharp.dll","RimWorld.dll","UnityStubs.dll"};
+    var stores=new[]{"steam","gog"}.Select(store=>new EngineStore(store,pins.Select(name=>new EnginePin(name,store.Length,Wire.Sha(Encoding.UTF8.GetBytes(store)))).ToArray())).ToArray();
+    var p=new Pack(Pack.Format,1,"1.0.0",new("test",stores),ids,["patch"],[block],"test");
+    p=p with {Trace=new TraceOptions(1000,"Slow")};
+    var signed=Sign(p);
+    foreach(var store in stores){
+        foreach(var f in pins)Write(f,store.Platform);
+        var client=new Install(Path.Combine(root,store.Platform),pub,ver);
+        int reads=0;
+        Task<Ready> Sync(byte[] manifest)=>client.Sync(game,manifest,(_,_)=>{reads++;return Task.FromResult(data);},(_,_)=>{},default);
+        var changed=signed.ToArray();changed[changed.Length/2]^=1;
+        await Reject(()=>Sync(changed));
+        using(var stop=new CancellationTokenSource()){
+            await Reject(()=>client.Sync(game,signed,(_,_)=>{stop.Cancel();return Task.FromCanceled<byte[]>(stop.Token);},(_,_)=>{},stop.Token));
+            Assert(!Directory.Exists(Path.Combine(client.Home,"Game")),"cancelled download activated");
+        }
+        var ready=await Sync(signed);
+        Assert(ready.Store.ToLowerInvariant()==store.Platform,"platform");
+        Assert(ready.Command().ArgumentList.Single()=="-savedatafolder="+ready.Profile,"args");
+        var dll=Path.Combine(ready.Game,"Mods/patch/Assemblies/patch.dll");
+        string user=Path.Combine(ready.Profile,"Config/Mod_zz_Multiplayer.xml");
+        File.WriteAllText(user,"player");
+        string mp=Path.Combine(ready.Profile,"Config/Mod_zz-livetest-mod-rwmt.multiplayer_Multiplayer.xml");
+        File.WriteAllText(mp,"<SettingsBlock><ModSettings><username>Guest</username><desyncTracesRadius>2</desyncTracesRadius></ModSettings></SettingsBlock>");
+        File.WriteAllText(dll,"broken");
+        await Sync(signed);
+        Assert(File.ReadAllText(mp).Contains("<username>Guest</username>")&&Pack.ReadTrace(Path.GetDirectoryName(mp)!)==p.Trace,"personal data or trace settings");
+        Assert(File.ReadAllText(user)=="player"&&File.ReadAllText(dll)=="test"&&reads==1,"cache repair");
+        File.WriteAllText(Path.Combine(ready.Game,"Mods/extra"),"extra");
+        File.WriteAllBytes(Path.Combine(client.Home,"Cache",block.Hash+".zip"),[1]);
+        await Sync(signed);Assert(reads==2,"bad cache");
+        var stage=Path.Combine(client.Home,"Stage");
+        var previous=Path.Combine(client.Home,"Previous");
+        Directory.Delete(previous,true);Directory.CreateDirectory(previous);
+        Directory.CreateDirectory(Path.Combine(stage,"Config"));
+        File.WriteAllText(Path.Combine(client.Home,"switching"),"switch");
+        Directory.Move(ready.Game,Path.Combine(previous,"Game"));
+        Directory.CreateDirectory(ready.Game);
+        await Sync(signed);
+        Assert(File.ReadAllText(dll)=="test"&&File.ReadAllText(user)=="player","interrupted switch");
+        await Sync(Sign(p with {Build=2}));
+        Assert(File.Exists(Path.Combine(previous,"Game","cooplab.signed")),"previous missing");await Reject(()=>Sync(signed));
+        Assert(File.ReadAllText(Path.Combine(game,"Mods/own/file"))=="original","source changed");
+        Write(pins[0],"bad");await Reject(()=>Sync(Sign(p with {Build=2})));
+        Console.WriteLine(store.Platform+" OK");
+    }
+    File.Delete(Path.Combine(game,"Data/Odyssey/About/About.xml"));
+    await Reject(()=>Task.FromResult(Pack.Detect(game,p.Game)));
+    Console.WriteLine("PASS signatures, app floor, paths, stores, clean install, corruption, cache, upgrade, downgrade, config, original, DLC");
+}finally{Directory.Delete(root,true);}

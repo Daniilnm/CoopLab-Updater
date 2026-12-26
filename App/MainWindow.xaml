@@ -1,123 +1,63 @@
 <Window x:Class="CoopLab.Updater.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="CoopLab | RimWorld" Width="974" Height="662" MinWidth="790" MinHeight="620" Background="#101B2D" Foreground="#F4F4EF"
- FontFamily="Segoe UI Variable,Segoe UI" WindowStartupLocation="CenterScreen" WindowStyle="SingleBorderWindow" Topmost="False" ShowInTaskbar="True" UseLayoutRounding="True">
+ Title="CoopLab  •  RimWorld" Width="830" Height="625" MinWidth="780" MinHeight="575" WindowStartupLocation="CenterScreen" Background="#10191F" Foreground="#F2F7F9" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
  <Window.Resources>
-  <SolidColorBrush x:Key="Paper" Color="#F4F4EF"/><SolidColorBrush x:Key="Muted" Color="#AFC2D4"/><SolidColorBrush x:Key="Gold" Color="#F7C56A"/>
-  <SolidColorBrush x:Key="Panel" Color="#182840"/><SolidColorBrush x:Key="Line" Color="#34536D"/>
-  <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Foreground" Value="{StaticResource Paper}"/></Style>
-  <Style x:Key="Small" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Setter Property="FontSize" Value="13"/><Setter Property="Foreground" Value="{StaticResource Muted}"/></Style>
   <Style TargetType="Button">
-   <Setter Property="Foreground" Value="{StaticResource Paper}"/><Setter Property="Background" Value="#223752"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
-   <Setter Property="Padding" Value="16,8"/><Setter Property="FontSize" Value="14"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Cursor" Value="Hand"/>
-   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-    <Border x:Name="Surface" CornerRadius="5" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" SnapsToDevicePixels="True">
-      <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
-    </Border>
-    <ControlTemplate.Triggers>
-     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".84"/></Trigger>
-     <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".68"/></Trigger>
-     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#FFFFFF"/><Setter TargetName="Surface" Property="BorderThickness" Value="2"/></Trigger>
-     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".44"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
-    </ControlTemplate.Triggers>
+   <Setter Property="Background" Value="#243641"/><Setter Property="Foreground" Value="#ECF5F5"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Padding" Value="17,10"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="Btn" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+    <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Btn" Property="Opacity" Value=".83"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter TargetName="Btn" Property="Opacity" Value=".65"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter TargetName="Btn" Property="Opacity" Value=".46"/></Trigger></ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
-  <Style TargetType="ProgressBar">
-   <Setter Property="Foreground" Value="{StaticResource Gold}"/><Setter Property="Background" Value="#273E55"/>
-   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
-    <Grid Height="5" ClipToBounds="True"><Border Name="PART_Track" CornerRadius="2" Background="{TemplateBinding Background}"/>
-     <Border Name="PART_Indicator" CornerRadius="2" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}"/></Grid>
-   </ControlTemplate></Setter.Value></Setter>
-  </Style>
+  <Style x:Key="Hint" TargetType="TextBlock"><Setter Property="FontSize" Value="13"/><Setter Property="Foreground" Value="#AAC0C8"/></Style>
  </Window.Resources>
- <Grid Margin="28,22,28,21">
-  <Grid.RowDefinitions><RowDefinition Height="58"/><RowDefinition Height="*"/><RowDefinition Height="33"/></Grid.RowDefinitions>
-  <Grid>
-   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-   <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-    <Grid Width="38" Height="38" Margin="0,0,10,0">
-     <Ellipse Stroke="#3F617E" StrokeThickness="1" Margin="4"/><Ellipse Stroke="#6F92AD" StrokeThickness="1" Width="34" Height="13" RenderTransformOrigin=".5,.5"><Ellipse.RenderTransform><RotateTransform Angle="-36"/></Ellipse.RenderTransform></Ellipse>
-     <Ellipse Fill="{StaticResource Gold}" Width="6" Height="6" Margin="0,0,4,0" HorizontalAlignment="Right" VerticalAlignment="Top"/>
-    </Grid>
-    <TextBlock Text="CoopLab" FontSize="26" FontWeight="SemiBold" VerticalAlignment="Center"/>
-    <TextBlock Text="RimWorld" Margin="13,4,0,0" Style="{StaticResource Small}" VerticalAlignment="Center"/>
-   </StackPanel>
-   <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-    <Ellipse Width="6" Height="6" Fill="{StaticResource Gold}" Margin="0,0,8,0"/>
-    <TextBlock Text="Тестовый канал" Style="{StaticResource Small}"/>
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="157"/><RowDefinition Height="*"/><RowDefinition Height="85"/></Grid.RowDefinitions>
+  <Grid ClipToBounds="True">
+   <Grid.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0.65"><GradientStop Color="#122631"/><GradientStop Color="#1C414F" Offset=".68"/><GradientStop Color="#537A7A" Offset="1"/></LinearGradientBrush></Grid.Background>
+   <Viewbox Stretch="UniformToFill" HorizontalAlignment="Right"><Canvas Width="810" Height="157">
+    <Ellipse Width="113" Height="113" Canvas.Top="26" Canvas.Left="596" Fill="#FBCA86"/>
+    <Path Data="M310,157 L430,100 464,112 526,80 568,105 609,77 634,97 678,83 738,115 810,53 810,157Z" Fill="#41636C"/>
+    <Path Data="M332,157 L490,119 543,130 613,100 645,125 731,76 751,93 810,73 810,157Z" Fill="#244854"/>
+    <Path Data="M220,157 L430,136 529,144 566,132 624,141 719,118 810,128 810,157Z M691,134 L700,111 696,113 704,94 712,113 708,111 717,134Z M722,134 L731,115 727,116 735,99 743,116 739,115 748,134Z M758,135 L771,105 766,108 777,81 788,108 783,105 796,135Z M490,144 L497,128 494,128 501,110 509,128 506,128 514,144Z" Fill="#10191F"/>
+    <Path Stroke="#D5E6DA" StrokeThickness="1.5" Data="M480,49 h5 M482,46 v6 M552,22 h3 M553,21 v3 M754,37 h6 M757,34 v6 M392,79 h3 M438,22 h2 M570,63 h3 M520,59 h2 M712,18 h2"/>
+    <Path Fill="#152931" Data="M548,141 v-18 l14,-10 15,10 v18 Z M570,119 v-8 h4 v11Z"/>
+    <Path Fill="#FFCB85" Data="M554,125h5v6h-5Z M563,125h5v6h-5Z"/>
+   </Canvas></Viewbox>
+   <StackPanel Margin="32,25,0,0">
+    <TextBlock Text="C O O P L A B     /     R I M W O R L D" Foreground="#97DECC" FontSize="12" FontWeight="Bold"/>
+    <TextBlock Text="Совместная игра" FontSize="33" FontWeight="SemiBold" Margin="0,6,0,5"/>
+    <TextBlock x:Name="Summary" Text="Steam и GOG   •   Windows x64" Foreground="#C5D8DB"/>
    </StackPanel>
   </Grid>
-  <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,5,0,5">
-   <StackPanel>
-    <Grid Margin="0,0,0,14">
-     <Grid.ColumnDefinitions><ColumnDefinition Width="1.42*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="1*"/></Grid.ColumnDefinitions>
-     <Border Grid.Column="0" BorderBrush="{StaticResource Line}" BorderThickness="1" Background="#142238" CornerRadius="11" MinHeight="257" ClipToBounds="True">
-      <Grid>
-       <Viewbox Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Center" Width="224" Margin="0,-45,-50,0" Opacity=".58" IsHitTestVisible="False">
-        <Canvas Width="240" Height="252">
-         <Ellipse Canvas.Left="16" Canvas.Top="14" Width="212" Height="212" Stroke="#355873" StrokeThickness="1"/>
-         <Ellipse Canvas.Left="36" Canvas.Top="34" Width="172" Height="172" Stroke="#456E8B" StrokeThickness="1"/>
-         <Ellipse Canvas.Left="70" Canvas.Top="68" Width="104" Height="104" Fill="#1A3048" Stroke="#5B8EAB" StrokeThickness="1"/>
-         <Path Stroke="#527B99" StrokeThickness="1" Data="M 83,151 C 119,143 142,114 162,103 M 77,129 C 111,124 140,100 152,86 M 92,162 C 119,162 150,140 168,119"/>
-         <Path Stroke="#6FA0BA" StrokeThickness="1.1" Data="M 34,173 C -25,204 7,229 61,218 C 147,200 225,122 235,88 C 246,50 218,46 189,53"/>
-         <Ellipse Canvas.Left="196" Canvas.Top="139" Width="8" Height="8" Fill="#F7C56A"/>
-         <Ellipse Canvas.Left="37" Canvas.Top="63" Width="2" Height="2" Fill="#AFC2D4"/>
-        </Canvas>
-       </Viewbox>
-       <StackPanel Margin="24,22,20,20">
-        <TextBlock x:Name="ReleaseTitle" Text="Сборка колонии" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,10" MaxWidth="310" HorizontalAlignment="Left"/>
-        <TextBlock x:Name="CurrentVersion" Text="Файлы проверяются перед установкой." Style="{StaticResource Small}" MaxWidth="265" HorizontalAlignment="Left" MinHeight="21"/>
-        <TextBlock x:Name="AvailableVersion" Text="Версию проверим перед обновлением." Style="{StaticResource Small}" MaxWidth="265" HorizontalAlignment="Left" Margin="0,0,0,17"/>
-        <StackPanel Orientation="Horizontal" Margin="0,0,12,12">
-         <Button x:Name="UpdateButton" Content="Обновить модпак" Width="165" Height="43" Background="{StaticResource Gold}" Foreground="#142238" BorderBrush="#FFE1A8" FontWeight="SemiBold" Click="UpdateClick" AutomationProperties.Name="Обновить сборку"/>
-         <Button x:Name="RollbackButton" Content="Откатить" Margin="10,0,0,0" Height="43" Background="#1B2C45" Click="RollbackClick" AutomationProperties.Name="Откатить последнее обновление"/>
-        </StackPanel>
-        <ProgressBar x:Name="DownloadProgress" Height="5" Maximum="1" Value="0" Margin="0,0,12,9" AutomationProperties.Name="Прогресс обновления"/>
-        <TextBlock x:Name="StatusLine" Text="Лаунчер не запускает игру и не меняет сейвы." Style="{StaticResource Small}" AutomationProperties.LiveSetting="Polite"/>
-       </StackPanel>
-      </Grid>
-     </Border>
-     <Border Grid.Column="2" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="11" Padding="18,17">
-      <StackPanel>
-       <TextBlock Text="Папки установки" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,13"/>
-       <TextBlock Text="Папка игры" Style="{StaticResource Small}"/>
-       <DockPanel Margin="0,4,0,12">
-        <Button x:Name="GameButton" Content="Выбрать" DockPanel.Dock="Right" Margin="8,0,0,0" Click="GameClick" Padding="8,4" AutomationProperties.Name="Выбрать папку игры"/>
-        <TextBlock x:Name="GamePath" Text="Где находится RimWorld.exe" FontSize="12" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center"/>
-       </DockPanel>
-       <Border Height="1" Background="{StaticResource Line}" Margin="0,0,0,12"/>
-       <TextBlock Text="Папка игрового профиля" Style="{StaticResource Small}"/>
-       <DockPanel Margin="0,4,0,12">
-        <Button x:Name="ProfileButton" Content="Выбрать" DockPanel.Dock="Right" Margin="8,0,0,0" Click="ProfileClick" Padding="8,4" AutomationProperties.Name="Выбрать папку профиля"/>
-        <TextBlock x:Name="ProfilePath" Text="Где находится папка Config" FontSize="12" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center"/>
-       </DockPanel>
-       <TextBlock x:Name="StoreLine" Style="{StaticResource Small}"/>
-       <DockPanel Margin="0,6,0,0" LastChildFill="True">
-        <Button x:Name="FindFoldersButton" Content="Найти папки" DockPanel.Dock="Right" Click="FindFoldersClick" Padding="8,4" Margin="8,0,0,0" AutomationProperties.Name="Найти папки RimWorld"/>
-        <TextBlock Text="Автоопределение" Style="{StaticResource Small}" VerticalAlignment="Center"/>
-       </DockPanel>
-       <TextBlock x:Name="DiscoveryLine" Text="Ищу установку и профиль…" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
-       <StackPanel x:Name="FolderOptions" Visibility="Collapsed" Margin="0,8,0,0">
-        <ComboBox x:Name="FolderChoices" DisplayMemberPath="Label" Foreground="#142238" MaxDropDownHeight="300" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Подходящие пары игры и профиля">
-         <ComboBox.ItemContainerStyle><Style TargetType="ComboBoxItem"><Setter Property="ToolTip" Value="{Binding Detail}"/></Style></ComboBox.ItemContainerStyle>
-        </ComboBox>
-        <TextBlock Text="{Binding ElementName=FolderChoices, Path=SelectedItem.Detail}" TextWrapping="Wrap" Style="{StaticResource Small}" Margin="0,5,0,0"/>
-        <Button x:Name="ChooseFoldersButton" Content="Применить выбор" Click="ChooseFoldersClick" Margin="0,6,0,0" Padding="8,4" HorizontalAlignment="Left"/>
-       </StackPanel>
-      </StackPanel>
-     </Border>
+  <Grid Grid.Row="1" Margin="32,12,32,0">
+   <Grid.RowDefinitions><RowDefinition Height="79"/><RowDefinition Height="74"/><RowDefinition Height="*"/><RowDefinition Height="42"/></Grid.RowDefinitions>
+   <DockPanel VerticalAlignment="Center">
+    <Button DockPanel.Dock="Right" Content="Выбрать игру" Click="SelectGame" x:Name="Choose"/>
+    <StackPanel VerticalAlignment="Center" Margin="0,0,14,0"><TextBlock Text="Папка RimWorld" FontWeight="SemiBold" FontSize="16"/><TextBlock x:Name="Location" Margin="0,5,0,0" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" Text="Выбери папку с RimWorld.exe"/></StackPanel>
+   </DockPanel>
+   <DockPanel Grid.Row="1" VerticalAlignment="Center">
+    <Button DockPanel.Dock="Right" Content="Указать Mods" Click="SelectMods" x:Name="Mods"/>
+    <StackPanel VerticalAlignment="Center" Margin="0,0,14,0"><TextBlock Text="Моды из прошлой сборки" FontWeight="SemiBold" FontSize="16"/><TextBlock x:Name="SourceLine" Margin="0,5,0,0" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" Text="Автопоиск в игре, Workshop и профиле CoopLab"/></StackPanel>
+   </DockPanel>
+   <Border Grid.Row="2" Margin="0,9,0,2" Background="#192832" CornerRadius="9" Padding="18,10">
+    <Grid VerticalAlignment="Center"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <DockPanel><TextBlock DockPanel.Dock="Right" Foreground="#94E0C9" x:Name="Percent"/><TextBlock x:Name="State" FontWeight="SemiBold" FontSize="16" Text="Готов к проверке"/></DockPanel>
+     <ProgressBar Grid.Row="1" x:Name="Bar" Height="5" Margin="0,10,0,9" Background="#344954" BorderThickness="0" Foreground="#82DABE"/>
+     <TextBlock Grid.Row="2" x:Name="Detail" Style="{StaticResource Hint}" TextWrapping="Wrap" Text="Обновление создаст отдельный профиль. Исходные моды и сохранения останутся на месте."/>
     </Grid>
-    <Border Background="#142238" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="11" Padding="18,14" MinHeight="105">
-      <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-       <TextBlock Text="Что изменилось" FontSize="18" FontWeight="SemiBold"/>
-       <TextBlock Grid.Row="1" x:Name="Changelog" Text="Заметки появятся после проверки подписанного каталога." Style="{StaticResource Small}" Margin="0,7,0,0"/>
-      </Grid>
-    </Border>
-   </StackPanel>
-  </ScrollViewer>
-  <Grid Grid.Row="2" Margin="1,8,1,0">
-   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-   <TextBlock Text="Сначала закрой RimWorld. Сборка для тестов, не стабильный релиз." Style="{StaticResource Small}" VerticalAlignment="Center"/>
-   <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="12,0,0,0"><Button x:Name="LauncherButton" Content="Обновить лаунчер" Padding="9,3" Margin="0,0,8,0" Click="LauncherClick" AutomationProperties.Name="Проверить обновление лаунчера"/><Button x:Name="OfflineButton" Content="Из файла…" Padding="9,3" Click="OfflineClick" AutomationProperties.Name="Открыть подписанный архив обновления"/></StackPanel>
+   </Border>
+   <DockPanel Grid.Row="3" VerticalAlignment="Center">
+    <Button DockPanel.Dock="Right" Padding="4,4" Content="Папка CoopLab  ↗" Click="OpenHome" Background="Transparent" Foreground="#A1DACC" FontSize="13"/>
+    <TextBlock x:Name="ReleaseNote" Style="{StaticResource Hint}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text="Для первого теста создайте новый мир."/>
+   </DockPanel>
   </Grid>
+  <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="#293943" Padding="32,16">
+   <DockPanel>
+    <Button DockPanel.Dock="Right" Width="165" x:Name="Play" Content="▶   Играть" Margin="10,0,0,0" Click="StartPlay" Background="#8FE2C5" Foreground="#10241F" FontSize="16"/>
+    <Button DockPanel.Dock="Right" Width="155" x:Name="Update" Content="Обновить" Click="DoUpdate" FontSize="16"/>
+    <Button DockPanel.Dock="Left" x:Name="AppUpdate" Content="Лаунчер 1.0.0   ↻" Padding="0,5" Foreground="#BCD1D7" Background="Transparent" Click="Upgrade" ToolTip="Проверить обновления лаунчера"/>
+    <Button x:Name="Native" Visibility="Collapsed" Content="Через Steam" Click="SteamPlay" Background="Transparent" Foreground="#9FD6CA" ToolTip="Проверить исходный профиль и открыть его в Steam"/>
+   </DockPanel>
+  </Border>
  </Grid>
 </Window>
