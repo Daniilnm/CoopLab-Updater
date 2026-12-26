@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+artifacts/
+.private/
+*.pem
+*.pfx
+*.key
+*.zip
+*.dll
+*.exe
+*.user
