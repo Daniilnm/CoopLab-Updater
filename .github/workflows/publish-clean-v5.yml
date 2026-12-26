@@ -1,0 +1,69 @@
+name: Publish clean coordinated v5 TEST
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-clean-v5.yml']
+permissions:
+  contents: write
+concurrency: cooplab-publish-clean-v5
+jobs:
+  publish:
+    if: github.repository == 'Daniilnm/CoopLab-Updater'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify and publish exact reviewed pair and signed catalog
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=Daniilnm/CoopLab-Updater
+          source=8b865edb678528446a26aa8d942f9b9020782a95
+          release_source=ccfa18e33fa83c594bf92ac2e9416e391c7ff28a
+          phase=77f4ddfbb82f260792cfadcf204dd300313c36c18dcf2220a9b8db3176e0a7cf.bin
+          relay=46978ff95898162dcccb4ea8a3fd883c6b983a40d0352f720a58e36aa17abed9.bin
+          stage="$(mktemp -d "$RUNNER_TEMP/cooplab-v5.XXXXXX")"
+          verify() {
+            local path="$1" bytes="$2" hash="$3"
+            test "$(stat -c %s "$path")" = "$bytes"
+            printf '%s  %s\n' "$hash" "$path" | sha256sum --check
+          }
+          read_asset() {
+            local file="$1" gitsha="$2" bytes="$3" hash="$4"
+            local response
+            response="$(gh api "repos/$repo/contents/release-assets/v5/$file?ref=$source")"
+            printf '%s' "$response" | jq -e --arg gitsha "$gitsha" --argjson bytes "$bytes" '.sha == $gitsha and .size == $bytes and .encoding == "base64"' >/dev/null
+            printf '%s' "$response" | jq -er .content | base64 --decode > "$stage/$file"
+            verify "$stage/$file" "$bytes" "$hash"
+          }
+          read_asset "$phase" f29ae49d80aa18105312ba7f6e528122d336bbcd 56832 "${phase%.bin}"
+          read_asset "$relay" 3d511d1efe20447f696bbf7ec8bcfcb363cdb2df 81920 "${relay%.bin}"
+          read_asset channel.json e10db4dbb71820e83067163e9859335d24540dcf 31739 292cfb8581755f5e95a2405956c62772d56f22eeaec7ca5f6fb4250beba20ce1
+          gh api "repos/$repo/contents/App/ReleaseTrust.json?ref=$release_source" --jq .content | base64 --decode | jq -er .publicKey > "$stage/public.pem"
+          jq -er .payload "$stage/channel.json" | base64 --decode > "$stage/catalog.json"
+          jq -er .signature "$stage/channel.json" | base64 --decode > "$stage/signature.bin"
+          openssl dgst -sha256 -verify "$stage/public.pem" -signature "$stage/signature.bin" "$stage/catalog.json"
+          jq -e --arg phase "${phase%.bin}" --arg relay "${relay%.bin}" '.version == 5 and .channel == "test" and .minLauncherVersion == "0.2.1" and .beforeOrder == .afterOrder and (.beforeOrder | length) == 193 and (.readOnlyPins | length) == 5 and (.files | length) == 18 and ([.files[] | select(.sha256 != .beforeSha256) | (.sha256|ascii_downcase)] | sort) == ([$phase,$relay] | sort)' "$stage/catalog.json" >/dev/null
+          notes='ONLY coordinated exact R3 test baseline 193 -> 193 with CoopLab Updater 0.2.1 or later. Close RimWorld on all computers, update together, use a new test world. Not a complete pack or stable release; native startup and actual relay remain unverified. Only the two reviewed owned diagnostic binaries changed.'
+          # Never remove or overwrite existing release assets. If an exact release
+          # exists, verify its public content instead; otherwise create it once.
+          if ! gh release view pack-v5 --repo "$repo" >/dev/null 2>&1; then
+            gh release create pack-v5 "$stage/$phase" "$stage/$relay" --repo "$repo" --target "$source" --prerelease --title "CoopLab pack v5 — coordinated TEST only" --notes "$notes"
+          fi
+          public_verify() {
+            local tag="$1" file="$2" bytes="$3" hash="$4"
+            curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location --silent --show-error --max-redirs 3 --max-time 60 --max-filesize "$bytes" --retry 4 --retry-all-errors --retry-delay 2 --output "$stage/public-$file" "https://github.com/$repo/releases/download/$tag/$file"
+            verify "$stage/public-$file" "$bytes" "$hash"
+          }
+          pack="$(gh api "repos/$repo/releases/tags/pack-v5")"
+          printf '%s' "$pack" | jq -e --arg phase "$phase" --arg relay "$relay" '.draft == false and .prerelease == true and (.assets | length) == 2 and ([.assets[].name] | sort) == ([$phase,$relay] | sort)' >/dev/null
+          public_verify pack-v5 "$phase" 56832 "${phase%.bin}"
+          public_verify pack-v5 "$relay" 81920 "${relay%.bin}"
+          if ! gh release view test --repo "$repo" >/dev/null 2>&1; then
+            gh release create test "$stage/channel.json" --repo "$repo" --target "$source" --prerelease --title "CoopLab signed mod TEST channel" --notes "$notes"
+          fi
+          catalog="$(gh api "repos/$repo/releases/tags/test")"
+          printf '%s' "$catalog" | jq -e '.draft == false and .prerelease == true and ([.assets[].name] == ["channel.json"])' >/dev/null
+          public_verify test channel.json 31739 292cfb8581755f5e95a2405956c62772d56f22eeaec7ca5f6fb4250beba20ce1
