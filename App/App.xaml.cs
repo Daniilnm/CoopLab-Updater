@@ -40,7 +40,7 @@ public partial class App : Application
             }
             return;
         }
-        var window=new MainWindow();
+        var window=new MainWindow {ShowActivated=e.Args.Length==0};
         MainWindow=window;
         if(e.Args is ["--confirm-app-update",var accepted])
         {
@@ -61,5 +61,7 @@ public partial class App : Application
             };
         }
         window.Show();
+        if(e.Args.Length==0)
+            window.Activate(); // Normal Windows activation for an explicit launch, not an always-on-top override.
     }
 }

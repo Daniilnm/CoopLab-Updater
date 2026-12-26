@@ -13,7 +13,8 @@ internal static class Program
         if(args.Length!=1||!args[0].EndsWith(".png",StringComparison.OrdinalIgnoreCase))throw new ArgumentException("Expected preview PNG target.");
         RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
         _=new Application();
-        var w=new MainWindow();
+        var w=new MainWindow(false);
+        if(!w.ShowInTaskbar||w.Topmost||w.WindowStyle!=WindowStyle.SingleBorderWindow)throw new InvalidOperationException("Unexpected window activation settings.");
         ((TextBlock)w.FindName("ReleaseTitle")).Text="Сборка колонии";
         ((TextBlock)w.FindName("CurrentVersion")).Text="Установлено: CoopLab R3";
         ((TextBlock)w.FindName("AvailableVersion")).Text="Доступно: Combined Trial R2";
@@ -21,6 +22,7 @@ internal static class Program
         ((TextBlock)w.FindName("GamePath")).Text=@"…\RimWorld";
         ((TextBlock)w.FindName("ProfilePath")).Text=@"…\CoopLab Profile";
         ((TextBlock)w.FindName("Changelog")).Text="Пробный переход 190 → 193. Исправление загрузки стартовых пешек и диагностика рассинхронизации. Только для нового тестового мира.";
+        ((TextBlock)w.FindName("DiscoveryLine")).Text="Найдено: Steam · 1.7.5041 rev1065 · 193 модов.";
         ((Button)w.FindName("UpdateButton")).IsEnabled=true;
         var body=(UIElement)w.Content;
         w.Content=null;

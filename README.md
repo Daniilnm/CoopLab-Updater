@@ -2,7 +2,8 @@
 
 Обновлятор Windows x64 для согласованной сборки RimWorld Steam и GOG. Игра и все пять DLC должны быть уже установлены. Лаунчер не устанавливает чужие моды или движок, не меняет сейвы, настройки Steam или GOG, не отправляет диагностику сам и не запускает/закрывает игру.
 
-1. В первый раз укажи **папку игры** с RimWorld.exe и **папку проверенного профиля** с Config/ModsConfig.xml. Для Steam это папка из параметра `-savedatafolder`, не папка игры. На GOG используй подготовленный профиль проверки.
+1. При старте лаунчер ищет установленный RimWorld и профиль сборки: Steam/GOG, параметры запуска и стандартное расположение. Если подходит только одна пара, заполняет поля; при нескольких показывает варианты. Если папки не найдены, нажми **Найти папки** или укажи их вручную. Ручной выбор запоминается; автопоиск при следующем запуске повторяется. Он не меняет ни игру, ни профиль.
+
 2. Закрой RimWorld. Нажми **Обновить**. Если хеши или порядок отличаются, лаунчер остановится, файлы не будут заменены.
 3. **Откатить** проверяет резерв и восстанавливает последнее изменение в этом профиле.
 4. Если GitHub недоступен, **Из файла…** открывает официальный подписанный ZIP обновления. Он проходит те же проверки, ничего не распаковывает поверх игры и не принимает обычные архивы модов.
@@ -18,7 +19,7 @@
 ```powershell
 dotnet run --project Tests/CoopLab.Tests.csproj -c Release
 dotnet build App/CoopLab.Updater.csproj -c Release
-dotnet publish App/CoopLab.Updater.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o artifacts/app
+dotnet publish App/CoopLab.Updater.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o artifacts/app
 dotnet run --project Preview/CoopLab.Preview.csproj -c Release -- artifacts/preview.png
 ```
 

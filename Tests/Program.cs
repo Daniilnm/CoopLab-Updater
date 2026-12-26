@@ -3,11 +3,13 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+if(args is ["--read-only-probe",var trust,var envelope,var projection])return await DiscoveryProbe.ReadOnly(trust,envelope,projection);
+if(args is ["--project-discovery-reference",var cert,var signed,var output])return DiscoveryProbe.ProjectReference(cert,signed,output);
 var baseDir = Path.Combine(Path.GetTempPath(), "cooplab-fixture-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(baseDir);
 try
 {
-    var suite = new List<(string, Func<Task>)>();
+    var suite = new List<(string, Func<Task>)>(); suite.AddRange(DiscoveryCases.Create(baseDir));
     suite.Add(("Steam install, verify, no-op, rollback, private data untouched", async () =>
     {
         using var f = new Fixture(baseDir, "steam");
@@ -240,7 +242,7 @@ try
             Version=5, MinLauncherVersion="0.2.1",BeforeOrder=f.Pack.AfterOrder,
             Files=[f.Pack.Files[0] with {BeforeSha256=Wire.ShaFile(f.OldDll),Sha256=Wire.Sha(f.Blobs["pair-one"]),Bytes=4,Blob="pair-one"},
                 f.Pack.Files[1] with {NewDirectory=null,BeforeSha256=Wire.ShaFile(f.NewAbout),Sha256=Wire.Sha(f.Blobs["pair-two"]),Bytes=f.Blobs["pair-two"].Length,Blob="pair-two"}]};
-        ExpectError(()=>f.Engine.Preflight(pair with {MinLauncherVersion="0.2.2"},f.Profile));
+        ExpectError(()=>f.Engine.Preflight(pair with {MinLauncherVersion="999.0.0"},f.Profile));
         File.WriteAllText(f.OldDll,"next");
         ExpectError(()=>f.Engine.Preflight(pair,f.Profile));
         File.WriteAllText(f.OldDll,"new");
@@ -264,6 +266,8 @@ finally { Directory.Delete(baseDir, true); }
 
 static void Require(bool good) { if(!good) throw new Exception("assertion failed"); }
 static void ExpectError(Action run) { try { run(); } catch(UpdateException){return;} throw new Exception("expected rejection"); }
+
+return 0;
 
 sealed class Fixture : IDisposable
 {

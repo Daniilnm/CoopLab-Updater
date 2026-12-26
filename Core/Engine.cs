@@ -81,25 +81,28 @@ public sealed class Engine(Func<bool>? gameRunning = null)
                 throw new UpdateException("Новый мод в выпуске неполный или уже активен.");
         }
     }
-    static string Platform(Release r,Roots roots)
+    static string Platform(Release r,Roots roots)=>DiscoveryPlatform(FolderReference.From(r),roots.GameDirectory);
+    internal static string DiscoveryPlatform(FolderReference r,string game)
     {
-        var vpath=Safety.Inside(roots.GameDirectory,"Version.txt");
-        if(!File.Exists(vpath)||File.ReadAllText(vpath).Trim()!=r.GameVersion)
+        if(!File.Exists(Safety.Inside(game,"RimWorld.exe"))||!Directory.Exists(Safety.Inside(game,"Mods")))
+            throw new UpdateException("Не найдены RimWorld.exe или папка Mods.");
+        var vpath=Safety.Inside(game,"Version.txt");
+        if(!File.Exists(vpath)||DiscoveryFiles.ReadBounded(vpath,4096).Trim()!=r.GameVersion)
             throw new UpdateException("Версия RimWorld не входит в этот выпуск. Файлы игры менять не надо.");
         // Canonical Windows builds of this pack store the three exact runtimes in GameRoot.
         var observed=EngineNames.ToDictionary(x=>x,x=>{
-            var p=Safety.Inside(roots.GameDirectory,x);
+            var p=Safety.Inside(game,x);
             if(!File.Exists(p))throw new UpdateException("Не найдены runtime-файлы RimWorld.");
-            return (new FileInfo(p).Length,Wire.ShaFile(p));
+            long size=new FileInfo(p).Length; return (size,r.Engines.Any(e=>e.Files.Any(f=>f.Name==x&&f.Bytes==size))?Wire.ShaFile(p):null);
         });
-        var match=r.Engines.Where(x=>x.Files.All(f=>observed[f.Name].Length==f.Bytes&&Wire.HashEquals(observed[f.Name].Item2,f.Sha256))).ToArray();
+        var match=r.Engines.Where(x=>x.Files.All(f=>observed[f.Name].size==f.Bytes&&Wire.HashEquals(observed[f.Name].Item2,f.Sha256))).ToArray();
         if(match.Length!=1) throw new UpdateException("Сборка игры Steam/GOG не совпадает. Ничего не обновлено.");
         foreach(var item in new[]{"Royalty","Ideology","Biotech","Anomaly","Odyssey"})
-            if(!File.Exists(Safety.Inside(roots.GameDirectory,$"Data/{item}/About/About.xml")))
+            if(!File.Exists(Safety.Inside(game,$"Data/{item}/About/About.xml")))
                 throw new UpdateException("Не найден DLC "+item+".");
         return match[0].Platform;
     }
-    static string[] LoadOrder(XDocument x)
+    internal static string[] DiscoveryLoadOrder(XDocument x)
     {
         var a=x.Root?.Name=="ModsConfigData"?x.Root.Element("activeMods"):null;
         if(a is null||a.Elements().Any(y=>y.Name!="li"))throw new UpdateException("Не удалось прочитать ModsConfig.xml.");
@@ -125,7 +128,7 @@ public sealed class Engine(Func<bool>? gameRunning = null)
         var roots=ValidateRoots(input);
         CheckRevision(r,roots);
         var p=Platform(r,roots); var cc=Config(roots);
-        var order=LoadOrder(Safety.Xml(cc));
+        var order=DiscoveryLoadOrder(Safety.Xml(cc));
         if(!order.SequenceEqual(r.BeforeOrder,StringComparer.Ordinal)&&!order.SequenceEqual(r.AfterOrder,StringComparer.Ordinal))
             throw new UpdateException("В профиле другой список или порядок модов. Выбери проверенную сборку.");
         var known=Providers(roots,r.Files.Select(x=>x.PackageId).Concat(r.ReadOnlyPins.Select(x=>x.PackageId)).ToHashSet(StringComparer.Ordinal));
@@ -296,7 +299,7 @@ public sealed class Engine(Func<bool>? gameRunning = null)
                 Stage(p.Rule.PackageId,Path.GetRelativePath(Mods(roots),p.Target).Replace('\\','/'),p.Target,p.HashBefore,bytes);
         var configPath=Config(roots);
         var config=Safety.Xml(configPath);
-        if(!LoadOrder(config).SequenceEqual(r.AfterOrder,StringComparer.Ordinal))
+        if(!DiscoveryLoadOrder(config).SequenceEqual(r.AfterOrder,StringComparer.Ordinal))
         {
             var list=config.Root!.Element("activeMods")!;
             list.ReplaceNodes(r.AfterOrder.Select(id=>new XElement("li",id)));
