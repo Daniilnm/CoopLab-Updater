@@ -43,6 +43,55 @@ jobs:
             done
             return 1
           }
+          # Release-name redirects can serve the previously signed bytes briefly.
+          # Independently pin metadata, fresh and ordinary public URLs; only the
+          # exact prior signed bytes or a transient HTTP failure can be retried.
+          catalog_read() {
+            local file="$1" bytes="$2" hash="$3" alt_bytes="$4" alt_hash="$5" mode="$6"
+            local url="https://github.com/$repo/releases/download/app-channel/$file" path="$stage/check-$file" http rc size digest
+            local -a headers=()
+            if [[ "$mode" == fresh ]]; then
+              url="$url?cooplab-check=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$RANDOM"
+              headers=(-H "Cache-Control: no-cache, no-store" -H "Pragma: no-cache")
+            fi
+            : > "$path"
+            if http="$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 --location --silent --show-error --max-redirs 3 --max-time 10 --max-filesize 4096 "${headers[@]}" --output "$path" --write-out '%{http_code}' "$url")"; then
+              :
+            else
+              rc=$?
+              echo "catalog $file mode=$mode HTTP=${http:-none} transfer-error=$rc"
+              if [[ "$rc" == 63 ]]; then return 1; fi
+              return 20
+            fi
+            size="$(stat -c %s "$path")" || return 1
+            digest="$(sha256sum "$path" | cut -d ' ' -f1)" || return 1
+            echo "catalog $file mode=$mode HTTP=$http bytes=$size SHA256=$digest"
+            if [[ "$http" != 200 ]]; then
+              if [[ "$http" == 404 || "$http" == 429 || "$http" =~ ^5[0-9][0-9]$ ]]; then return 20; fi
+              return 1
+            fi
+            if [[ "$size" == "$bytes" && "$digest" == "$hash" ]]; then return 0; fi
+            if [[ "$size" == "$alt_bytes" && "$digest" == "$alt_hash" ]]; then return 2; fi
+            return 1
+          }
+          poll_catalog() {
+            local file="$1" bytes="$2" hash="$3" alt_bytes="$4" alt_hash="$5" mode="$6" duration="$7"
+            local finish=$((SECONDS + duration)) rc=20
+            while (( SECONDS < finish )); do
+              if catalog_read "$file" "$bytes" "$hash" "$alt_bytes" "$alt_hash" "$mode"; then return 0; else rc=$?; fi
+              if [[ "$rc" != 2 && "$rc" != 20 ]]; then echo "Unexpected catalog response; fail closed."; return 1; fi
+              echo "Catalog propagation pending ($rc)"
+              sleep 5
+            done
+            echo "Catalog propagation deadline reached: $file ($mode) last-status=$rc"
+            if [[ "$rc" == 2 ]]; then return 2; fi
+            return 1
+          }
+          verify_pointer_metadata() {
+            local channel oname="$1" nname="$2"
+            channel="$(timeout 20s gh api "repos/$repo/releases/tags/app-channel")" || return 1
+            printf '%s' "$channel" | jq -e --arg old "$old_id" --arg new "$next_id" --arg oname "$oname" --arg nname "$nname" --arg od "sha256:$old_sha" --arg nd "sha256:$new_sha" '.draft == false and .prerelease == true and (.assets | length) == 2 and ([.assets[] | select((.id|tostring) == $old and .name == $oname and .size == 1073 and .digest == $od)] | length == 1) and ([.assets[] | select((.id|tostring) == $new and .name == $nname and .size == 1130 and .digest == $nd)] | length == 1)' >/dev/null
+          }
           test "$(gh api "repos/$repo/git/ref/tags/app-v0.2.2" --jq .object.sha)" = "$reviewed"
           app="$(gh api "repos/$repo/releases/tags/app-v0.2.2")"
           printf '%s' "$app" | jq -e --arg exe "sha256:$exe_sha" --arg zip "sha256:$zip_sha" --argjson zip_size "$zip_size" '.draft == false and .prerelease == true and (.assets | length) == 2 and ([.assets[] | select(.name == "CoopLab.Updater.exe" and .size == 64911717 and .digest == $exe)] | length == 1) and ([.assets[] | select(.name == "CoopLab-Updater-win-x64-0.2.2.zip" and .size == $zip_size and .digest == $zip)] | length == 1)' >/dev/null
@@ -113,7 +162,7 @@ jobs:
             oname="$(printf '%s' "$old" | jq -er .name)" || return 1
             nname="$(printf '%s' "$next" | jq -er .name)" || return 1
             if [[ "$oname" == launcher.json && "$nname" == launcher-next-0.2.2.json ]]; then
-              public_verify app-channel launcher.json 1073 "$old_sha"
+              verify_pointer_metadata launcher.json launcher-next-0.2.2.json && poll_catalog launcher.json 1073 "$old_sha" 1130 "$new_sha" fresh 45
               return
             fi
             test "$oname" = launcher-prev-0.2.1.json || return 1
@@ -123,13 +172,35 @@ jobs:
               test "$nname" = launcher-next-0.2.2.json || return 1
             fi
             rename_asset "$old_id" launcher.json || return 1
-            public_verify app-channel launcher.json 1073 "$old_sha"
+            verify_pointer_metadata launcher.json launcher-next-0.2.2.json && poll_catalog launcher.json 1073 "$old_sha" 1130 "$new_sha" fresh 45
           }
-          # Reserve at least five minutes of job runtime for small-catalog checks
-          # and rollback after touching the live pointer.
-          (( SECONDS < 420 ))
+          # Keep enough runtime for fresh + ordinary URL propagation and rollback.
+          (( SECONDS < 300 ))
           trap 'rollback || echo "Signal recovery not verified; no assets deleted."; exit 1' INT TERM
-          if ! rename_asset "$old_id" launcher-prev-0.2.1.json || ! rename_asset "$next_id" launcher.json || ! public_verify app-channel launcher.json 1130 "$new_sha" || ! public_verify app-channel launcher-prev-0.2.1.json 1073 "$old_sha"; then
+          ordinary_stale=0
+          activate_pointer() {
+            local rc
+            echo "rename exact old ID to backup"
+            rename_asset "$old_id" launcher-prev-0.2.1.json || return 1
+            echo "rename exact new ID to canonical"
+            rename_asset "$next_id" launcher.json || return 1
+            echo "verify authoritative new and backup metadata"
+            verify_pointer_metadata launcher-prev-0.2.1.json launcher.json || return 1
+            echo "verify fresh signed canonical and prior backup"
+            poll_catalog launcher.json 1130 "$new_sha" 1073 "$old_sha" fresh 45 || return 1
+            poll_catalog launcher-prev-0.2.1.json 1073 "$old_sha" "" "" fresh 45 || return 1
+            echo "verify exact unadorned canonical as used by installed launchers"
+            if poll_catalog launcher.json 1130 "$new_sha" 1073 "$old_sha" ordinary 120; then
+              :
+            else
+              rc=$?
+              if [[ "$rc" != 2 ]]; then return 1; fi
+              echo "Ordinary public URL still serves exact prior signed bytes; authoritative API and fresh new pointer confirmed. Keep the new pointer; CDN propagation remains pending."
+              ordinary_stale=1
+            fi
+            verify_pointer_metadata launcher-prev-0.2.1.json launcher.json || return 1
+          }
+          if ! activate_pointer; then
             trap - INT TERM
             if rollback; then
               echo 'Activation failed; exact old pointer restored.'
@@ -139,4 +210,8 @@ jobs:
             exit 1
           fi
           trap - INT TERM
-          echo "Activated exact signed 0.2.2 pointer; previous 0.2.1 retained." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$ordinary_stale" == 1 ]]; then
+            echo "Activated and freshly verified exact signed 0.2.2 pointer; previous 0.2.1 retained, ordinary URL temporarily serves exact prior signed bytes (CDN propagation pending)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Activated exact signed 0.2.2 pointer; ordinary URL verified, previous 0.2.1 retained." >> "$GITHUB_STEP_SUMMARY"
+          fi
