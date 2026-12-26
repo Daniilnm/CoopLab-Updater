@@ -34,14 +34,14 @@ jobs:
     timeout-minutes: 18
     permissions:
       contents: read
-    env:
-      NUGET_PACKAGES: ${{ runner.temp }}/cooplab-022-nuget
     outputs:
       exact: ${{ steps.package.outputs.exact }}
       zipsha: ${{ steps.package.outputs.zipsha }}
     steps:
       - name: Match the reviewed Windows checkout newline convention
-        run: git config --global core.autocrlf true
+        run: |
+          git config --global core.autocrlf true
+          "NUGET_PACKAGES=$(Join-Path $env:RUNNER_TEMP 'cooplab-022-nuget')" >> $env:GITHUB_ENV
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
