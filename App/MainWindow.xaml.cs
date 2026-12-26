@@ -17,6 +17,7 @@ public partial class MainWindow:Window
     {
         InitializeComponent();
         AppUpdate.Content=$"Лаунчер {App.CurrentVersion}   ↻";
+        Title=$"CoopLab  •  RimWorld  {App.CurrentVersion}";
         if(!preview)Loaded+=Load;
         Closing+=(_,e)=>{if(active!=null){active.Cancel();e.Cancel=true;}};
     }
@@ -28,12 +29,12 @@ public partial class MainWindow:Window
         Native.Visibility=game!=""&&game.Equals(steamGame,StringComparison.OrdinalIgnoreCase)&&(steamProfile!=""||detected?.HasSteamOptions==false)?Visibility.Visible:Visibility.Collapsed;
     }
     void Busy(bool busy){
-        Choose.IsEnabled=Mods.IsEnabled=Play.IsEnabled=Native.IsEnabled=AppUpdate.IsEnabled=!busy;
+        Choose.IsEnabled=Mods.IsEnabled=Play.IsEnabled=Native.IsEnabled=AppUpdate.IsEnabled=MissingList.IsEnabled=!busy;
         Update.Content=busy?"Отмена":"Обновить";
         if(!busy){active?.Dispose();active=null;}
     }
     void Error(Exception ex){
-        State.Text=ex is OperationCanceledException?"Операция остановлена":"Проверка не завершена";
+        State.Text=ex is MissingSourcesException missing?$"Нужны точные версии {missing.Count} модов":ex is OperationCanceledException?"Операция остановлена":"Проверка не завершена";
         Detail.Text=ex switch{
             OperationCanceledException=>"Повтори обновление. Проверенные пакеты останутся в кэше.",
             System.Net.Http.HttpRequestException=>"GitHub недоступен. Проверь подключение и повтори.",
@@ -56,7 +57,7 @@ public partial class MainWindow:Window
             Safety.Plain(home);Directory.CreateDirectory(home);
             var path=Safety.Inside(home,"paths.json");
             if(File.Exists(path)&&Wire.Parse<string[]>(File.ReadAllBytes(path)) is [var a,var b]){
-                game=DiscoveryFiles.LocalDirectory(a)??"";extra=DiscoveryFiles.LocalDirectory(b)??"";
+                game=DiscoveryFiles.LocalDirectory(a)??"";extra=DiscoveryFiles.LocalDirectory(b)??DiscoveryFiles.LocalArchive(b)??"";
             }
             FindGame();ShowPaths();
             if(game!="")Detail.Text="Папка игры найдена. Нажми «Обновить», чтобы сверить файлы и подготовить профиль.";
@@ -64,6 +65,7 @@ public partial class MainWindow:Window
             var p=Wire.VerifySigned<Pack>(bytes,trust.PublicKey);
             p.Validate(0,App.CurrentVersion);
             Info(p);
+            if(File.Exists(Path.Combine(home,"Missing.html")))OpenHomeButton();
             try{
                 var app=LauncherUpdate.ParseSigned(await Install.Catalog(trust.Repository,default,true),trust.PublicKey);
                 if(Version.Parse(app.Version)>App.CurrentVersion)AppUpdate.Content="Обновить до "+app.Version;
@@ -76,7 +78,17 @@ public partial class MainWindow:Window
     }
     void Save()=>Install.Atomic(Safety.Inside(home,"paths.json"),JsonSerializer.SerializeToUtf8Bytes(new[]{game,extra}));
     void Pick(bool mods){
-        if(!mods&&detected?.Candidates.Length>1){
+        if(mods){
+            var menu=new System.Windows.Controls.ContextMenu();
+            var folder=new System.Windows.Controls.MenuItem{Header="Выбрать прежнюю папку Mods…"};
+            folder.Click+=(_,_)=>Browse(true);menu.Items.Add(folder);
+            var zip=new System.Windows.Controls.MenuItem{Header="Выбрать прежний ZIP сборки…"};
+            zip.Click+=(_,_)=>BrowseArchive();menu.Items.Add(zip);
+            var auto=new System.Windows.Controls.MenuItem{Header="Автопоиск в игре и Workshop"};
+            auto.Click+=(_,_)=>{try{extra="";ShowPaths();Save();Detail.Text="Нажми «Обновить» для проверки.";}catch(Exception ex){Error(ex);}};menu.Items.Add(auto);
+            menu.PlacementTarget=Mods;menu.IsOpen=true;return;
+        }
+        if(detected?.Candidates.Length>1){
             var menu=new System.Windows.Controls.ContextMenu();
             foreach(string path in detected.Candidates){
                 var item=new System.Windows.Controls.MenuItem{Header=path};
@@ -101,7 +113,22 @@ public partial class MainWindow:Window
             ShowPaths();Save();State.Text="Папка выбрана";Detail.Text="Нажми «Обновить» для проверки.";
         }catch(Exception ex){Error(ex);}
     }
-    void OpenHomeButton()=>ReleaseNote.Text="Список недостающих модов в Missing.txt";
+    void BrowseArchive(){
+        var picker=new OpenFileDialog{Title="Выбери свой ZIP прежней сборки",Filter="ZIP сборки (*.zip)|*.zip",CheckFileExists=true,Multiselect=false};
+        if(picker.ShowDialog(this)!=true)return;
+        try{
+            extra=DiscoveryFiles.LocalArchive(picker.FileName)??throw new UpdateException("Выбери локальный ZIP без ссылок.");
+            ShowPaths();Save();State.Text="ZIP выбран";Detail.Text="Нажми «Обновить». Будут проверены только нужные файлы, архив не изменится.";
+        }catch(Exception ex){Error(ex);}
+    }
+    void OpenHomeButton(){ReleaseNote.Text="Список также сохранён в Missing.txt";MissingList.Visibility=Visibility.Visible;}
+    void OpenMissing(object s,RoutedEventArgs e){
+        try{
+            var file=Safety.Inside(home,"Missing.html");
+            if(!File.Exists(file)){MissingList.Visibility=Visibility.Collapsed;return;}
+            Process.Start(new ProcessStartInfo(file){UseShellExecute=true});
+        }catch(Exception ex){Error(ex);}
+    }
     void SelectGame(object s,RoutedEventArgs e)=>Pick(false);
     void SelectMods(object s,RoutedEventArgs e)=>Pick(true);
     void OpenHome(object s,RoutedEventArgs e){
@@ -139,6 +166,7 @@ public partial class MainWindow:Window
                 if(!detected.HasSteamOptions)command.ArgumentList.Add("-savedatafolder="+ready.Profile);
             }
             ct.ThrowIfCancellationRequested();if(launch)Install.Closed();
+            MissingList.Visibility=Visibility.Collapsed;
             Bar.Value=100;Percent.Text="100%";State.Text=$"{ready.Store}  •  Сборка №{p.Build} совпадает";
             Detail.Text=$"Проверено {p.Parts.Sum(b=>b.Count):N0} файлов и {p.Order.Length} позиций. Для теста выберите новый мир.";
             if(launch){
@@ -146,7 +174,7 @@ public partial class MainWindow:Window
                 State.Text="Команда запуска отправлена";
                 Detail.Text=native&&steamProfile!=""?"Steam использует заданный профиль.":"Путь к профилю передан автоматически.";
             }
-        }catch(Exception ex){Error(ex);if(File.Exists(Path.Combine(home,"Missing.txt")))OpenHomeButton();}
+        }catch(Exception ex){Error(ex);if(File.Exists(Path.Combine(home,"Missing.html")))OpenHomeButton();}
         finally{Busy(false);}
     }
     public void AppRolledBack()=>AppRecoveryMessage("Предыдущая версия лаунчера восстановлена.");

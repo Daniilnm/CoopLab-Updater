@@ -34,6 +34,35 @@ public static class DiscoveryFiles
         catch(Exception ex) when(Expected(ex)){return null;}
     }
 
+    // A selected file at a fixed local drive root is valid; the root itself remains
+    // forbidden as a directory source (we never scan a whole drive).
+    static bool ArchiveParent(string? parent)
+    {
+        if(string.IsNullOrEmpty(parent))return false;
+        string? root=Path.GetPathRoot(parent);
+        if(root!=null&&string.Equals(Path.TrimEndingDirectorySeparator(parent),Path.TrimEndingDirectorySeparator(root),StringComparison.OrdinalIgnoreCase)){
+            if(parent.StartsWith(@"\\",StringComparison.Ordinal)||parent.StartsWith("//",StringComparison.Ordinal)||
+               OperatingSystem.IsWindows()&&new DriveInfo(root).DriveType!=DriveType.Fixed)return false;
+            Safety.Plain(parent);return Directory.Exists(parent);
+        }
+        return LocalDirectory(parent)!=null;
+    }
+
+    public static string? LocalArchive(string? input)
+    {
+        try{
+            if(string.IsNullOrWhiteSpace(input)||input.Length>1024||input.Any(char.IsControl)||
+               !Path.IsPathFullyQualified(input)||input.StartsWith(@"\\",StringComparison.Ordinal)||
+               input.StartsWith("//",StringComparison.Ordinal)||!Path.GetExtension(input).Equals(".zip",StringComparison.OrdinalIgnoreCase))return null;
+            string path=Path.GetFullPath(input);
+            if(!string.Equals(path,input,StringComparison.OrdinalIgnoreCase)||!ArchiveParent(Path.GetDirectoryName(path)))return null;
+            string leaf=Path.GetFileName(path);
+            if(!ArchiveSource.SafeRelative(leaf)||leaf.Contains('/'))return null;
+            Safety.Plain(path);
+            return File.Exists(path)?path:null;
+        }catch(Exception e)when(Expected(e)){return null;}
+    }
+
     internal static string ReadBounded(string path,int bytes)
     {
         Safety.Plain(path);

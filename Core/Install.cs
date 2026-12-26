@@ -57,6 +57,12 @@ public sealed class Install(string root,string pub,Version version)
         foreach(var path in Pack.Walk(directory))File.SetAttributes(path,FileAttributes.Normal);
         Directory.Delete(directory,true);
     }
+    void ClearMissingReports(){
+        foreach(var name in new[]{"Missing.txt","Missing.html"}){
+            try{var path=At(name);if(File.Exists(path))File.Delete(path);}
+            catch(Exception e)when(e is IOException or UnauthorizedAccessException or UpdateException){ /* Optional report cleanup must not invalidate a verified profile. */ }
+        }
+    }
     void Recover()
     {
         if(!File.Exists(At("switching")))return;
@@ -145,26 +151,25 @@ public sealed class Install(string root,string pub,Version version)
                 Pack.Detect(Game,p.Game);
                 LocalGame(source,Game,false,cancel);
                 p.Check(Game,Config,cancel);
-                ManagedGameClosed();return ready;
+                ManagedGameClosed();ClearMissingReports();return ready;
             }catch(Exception e)when(e is UpdateException or IOException or System.Xml.XmlException){
                 progress("Восстанавливаю сборку из проверенных пакетов…",14);
             }
         }
         var stage=At("Stage");
-        ClearStage(stage);
         var cache=At("Cache");
         Directory.CreateDirectory(cache);
         var bytes=p.Parts.Sum(b=>(long)b.Bytes);
         long missing=p.Parts.Where(b=>!File.Exists(At($"Cache/{b.Hash}.zip"))).Sum(b=>(long)b.Bytes);
-        if(new DriveInfo(Path.GetPathRoot(Home)!).AvailableFreeSpace < LocalFiles(source).Sum(f=>new FileInfo(f).Length)+p.Parts.Sum(b=>b.Size)+missing+512L*1024*1024)
-            throw new UpdateException("Освободи место на системном диске для отдельной копии и резерва.");
+        if(new DriveInfo(Path.GetPathRoot(Home)!).AvailableFreeSpace < missing+16L*1024*1024)
+            throw new UpdateException("Освободи место для проверенных пакетов.");
         long done=0;
         foreach(var b in p.Parts){
             cancel.ThrowIfCancellationRequested();
             var path=At($"Cache/{b.Hash}.zip");
             if(!File.Exists(path)||new FileInfo(path).Length!=b.Bytes||Hash(path)!=b.Hash){
                 for(int attempt=1;;attempt++){
-                    progress($"Загружаю пакеты · {done/1048576} из {bytes/1048576} МБ",15+(int)(done*35/bytes));
+                    progress($"Загружаю пакеты · {done/1048576} из {bytes/1048576} МБ",15+(int)(done*20/bytes));
                     try{
                         var data=await fetch(b,cancel).ConfigureAwait(false);
                         if(data.Length!=b.Bytes||Wire.Sha(data)!=b.Hash)throw new IOException("Повреждён пакет.");
@@ -176,22 +181,37 @@ public sealed class Install(string root,string pub,Version version)
             }
             done+=b.Bytes;
         }
+        bool archiveSelected=extra!=""&&Path.GetExtension(extra).Equals(".zip",StringComparison.OrdinalIgnoreCase)&&!Directory.Exists(extra);
+        using var sources=new Sources([Path.Combine(Game,"Mods"),Path.Combine(source,"Mods"),archiveSelected?"":extra,
+            extra==""||archiveSelected?"":Path.Combine(extra,"Mods"),..locations??[],
+            Path.GetFullPath(Path.Combine(source,"../../workshop/content/294100"))],archiveSelected?extra:null);
+        void RequireSources(bool prepared=false){
+            if(sources.Missing.Count==0)return;
+            Atomic(At("Missing.txt"),System.Text.Encoding.UTF8.GetBytes(string.Join(Environment.NewLine,sources.Missing.Values)));
+            Atomic(At("Missing.html"),System.Text.Encoding.UTF8.GetBytes(MissingReport.Html(sources)));
+            throw new MissingSourcesException(sources.Missing.Count,prepared);
+        }
+        for(int i=0;i<p.Parts.Length;i++){
+            progress($"Проверяю наличие точных модов · пакет {i+1} из {p.Parts.Length}",35+13*i/p.Parts.Length);
+            var b=p.Parts[i];
+            p.Preflight(stage,b,File.ReadAllBytes(At($"Cache/{b.Hash}.zip")),cancel,sources);
+        }
+        RequireSources();
+        cancel.ThrowIfCancellationRequested();
+        ClearStage(stage);
+        if(new DriveInfo(Path.GetPathRoot(Home)!).AvailableFreeSpace < LocalFiles(source).Sum(f=>new FileInfo(f).Length)+p.Parts.Sum(b=>b.Size)+512L*1024*1024)
+            throw new UpdateException("Освободи место на системном диске для отдельной копии и резерва.");
         progress("Готовлю отдельную копию RimWorld…",50);
         var next=At("Stage/Game");
         Directory.CreateDirectory(next);
         Directory.CreateDirectory(At("Profile"));
         LocalGame(source,next,true,cancel);
-        var sources=new Sources([Path.Combine(Game,"Mods"),Path.Combine(source,"Mods"),extra,extra==""?"":Path.Combine(extra,"Mods"),..locations??[],
-            Path.GetFullPath(Path.Combine(source,"../../workshop/content/294100"))]);
         for(int i=0;i<p.Parts.Length;i++){
             progress($"Устанавливаю моды · пакет {i+1} из {p.Parts.Length}",54+32*i/p.Parts.Length);
             var b=p.Parts[i];
             p.Extract(stage,b,File.ReadAllBytes(At($"Cache/{b.Hash}.zip")),cancel,sources);
         }
-        if(sources.Missing.Count>0){
-            Atomic(At("Missing.txt"),System.Text.Encoding.UTF8.GetBytes(string.Join(Environment.NewLine,sources.Missing.Values)));
-            throw new UpdateException($"Нужны точные версии {sources.Missing.Count} модов. Выбери папку Mods из прошлой сборки. Список в Missing.txt.");
-        }
+        RequireSources(prepared:true);
         Directory.Move(At("Stage/Mods"),At("Stage/Game/Mods"));
         string nextConfig=At("Stage/Config");
         if(Directory.Exists(Config)){
@@ -211,7 +231,7 @@ public sealed class Install(string root,string pub,Version version)
         Atomic(At("Stage/Game/cooplab.signed"),signed);
         cancel.ThrowIfCancellationRequested();
         progress("Переключаю профиль…",98);Commit();
-        if(File.Exists(At("Missing.txt")))File.Delete(At("Missing.txt"));
+        ClearMissingReports();
         return ready;
     }
 }

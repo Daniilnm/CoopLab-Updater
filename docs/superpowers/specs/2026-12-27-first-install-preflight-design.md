@@ -1,0 +1,5 @@
+# First-install 1.0.2
+
+Daniil needs a friend to install a pinned multiplayer build without repeatedly copying a game while required mods are unavailable. Keep the existing signed build 3 and installed profile intact. Reject missing or different source bytes; show one report with official Workshop links or explicit local-source requirement.
+
+Approach: check signed cached indexes and exact external files before clearing staging/copying. Reuse local sources after successful checks and validate hashes again when copying. Adopt authorized prior ZIP as an explicit read-only source, never extract arbitrary entries or fetch unsupported versions. Automatic blind copying/downloading weakens pins or permission boundaries and is rejected. Steam subscriptions remain user-controlled; canonical links and existing Workshop autodetection support the next verification. The local-only ID0 is never silently treated as a Steam ID. No game files/third-party mod redistribution, private data, release signing or publication from this stage.

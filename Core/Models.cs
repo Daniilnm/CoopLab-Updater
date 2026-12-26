@@ -4,7 +4,13 @@ using System.Text.Json.Serialization;
 
 namespace CoopLab.Core;
 
-public sealed class UpdateException(string message) : Exception(message);
+public class UpdateException(string message) : Exception(message);
+public sealed class MissingSourcesException(int count,bool prepared) : UpdateException(
+    $"Нужны точные версии {count} модов. Укажи прежнюю папку Mods или ZIP, либо открой список источников. " +
+    (prepared?"Источник изменился во время подготовки; старый профиль не переключён.":"Установка не начата."))
+{
+    public int Count {get;}=count;
+}
 public sealed record Envelope(string Payload,string Signature);
 public sealed record EnginePin(string Name,long Bytes,string Sha256);
 public sealed record EngineStore(string Platform,EnginePin[] Files);

@@ -84,7 +84,7 @@ public record Pack(string Kind,int Build,string Minimum,Platforms Game,string[] 
     public static string Target(string root,string relative)
     {
         var segments=relative.Split('/');
-        if(relative.Length>700||segments.Any(s=>s.Length is 0 or >255||s.EndsWith('.')||s.EndsWith(' ')||Device.IsMatch(s)||
+        if(relative.Length>700||relative.Any(char.IsControl)||relative.IndexOfAny(['<','>','"','|','?','*'])>=0||segments.Any(s=>s.Length is 0 or >255||s.EndsWith('.')||s.EndsWith(' ')||Device.IsMatch(s)||
             s.IndexOfAny(Path.GetInvalidFileNameChars())!=-1||s.Contains('\\')||s.Contains(':'))||
             !(segments.Length>=3&&segments[0]=="Mods"||segments.Length==2&&segments[0]=="Config"&&Shared(segments[1])))
             throw new UpdateException("Недопустимый путь в сборке: "+relative);
@@ -94,24 +94,64 @@ public record Pack(string Kind,int Build,string Minimum,Platforms Game,string[] 
     }
     public static string Stamp(IEnumerable<(string Name,string Sha)> files)=>
         Wire.Sha(Encoding.UTF8.GetBytes(string.Concat(files.Select(f=>f.Name+"\0"+f.Sha+"\n"))));
-    public void Extract(string dest,Block b,byte[] data,CancellationToken cancel,Sources sources)
+    static Entry[]? CheckIndex(string dest,Block b,ZipArchive zip,CancellationToken cancel)
     {
-        if(data.Length!=b.Bytes||Wire.Sha(data)!=b.Hash)throw new UpdateException("Неверная сумма пакета.");
-        using var zip=new ZipArchive(new MemoryStream(data),ZipArchiveMode.Read);
+        if(zip.Entries.Select(e=>e.FullName).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=zip.Entries.Count)
+            throw new UpdateException("Повторяющийся путь в пакете.");
         var meta=zip.GetEntry("index.json");
         if(meta!=null){
             if(meta.Length>16*1024*1024)throw new UpdateException("Слишком большой индекс.");
             using var indexStream=meta.Open();
-            var index=System.Text.Json.JsonSerializer.Deserialize<Entry[]>(indexStream,Wire.Json)!;
-            if(index.Length!=b.Count||index.Sum(x=>x.Length)!=b.Size||Stamp(index.Select(x=>(x.Name,x.Sha)))!=b.Content||
+            var index=System.Text.Json.JsonSerializer.Deserialize<Entry[]>(indexStream,Wire.Json)??throw new UpdateException("Неверный индекс.");
+            if(index.Length!=b.Count||index.Any(e=>e==null||e.Length<0||!Safety.Digest(e.Sha))||
+                index.Select(e=>e.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=index.Length||
+                index.Sum(x=>x.Length)!=b.Size||Stamp(index.Select(x=>(x.Name,x.Sha)))!=b.Content||
                 zip.Entries.Count!=1+index.Count(e=>e.Workshop==null))throw new UpdateException("Неверный индекс.");
             foreach(var item in index){
                 cancel.ThrowIfCancellationRequested();
-                var destPath=Target(dest,item.Name);
-                if(item.Workshop!=null)sources.Copy(destPath,item);
-                else if(zip.GetEntry(item.Name)?.Length!=item.Length)throw new UpdateException("Неполный пакет.");
+                Target(dest,item.Name);
+                if(item.Workshop!=null){
+                    if(!item.Name.StartsWith("Mods/",StringComparison.Ordinal)||!ulong.TryParse(item.Workshop,out _))throw new UpdateException("Неверный источник.");
+                }else if(zip.GetEntry(item.Name)?.Length!=item.Length)throw new UpdateException("Неполный пакет.");
             }
-        }else if(zip.Entries.Count!=b.Count||zip.Entries.Sum(e=>e.Length)!=b.Size)throw new UpdateException("Неверный размер пакета.");
+            return index;
+        }
+        if(zip.Entries.Count!=b.Count||zip.Entries.Sum(e=>e.Length)!=b.Size)throw new UpdateException("Неверный размер пакета.");
+        foreach(var e in zip.Entries){cancel.ThrowIfCancellationRequested();Target(dest,e.FullName);}
+        return null;
+    }
+    public void Preflight(string dest,Block b,byte[] data,CancellationToken cancel,Sources sources)
+    {
+        if(data.Length!=b.Bytes||Wire.Sha(data)!=b.Hash)throw new UpdateException("Неверная сумма пакета.");
+        using var zip=new ZipArchive(new MemoryStream(data),ZipArchiveMode.Read);
+        var index=CheckIndex(dest,b,zip,cancel);
+        if(index!=null){
+            foreach(var item in index){
+                cancel.ThrowIfCancellationRequested();
+                if(item.Workshop!=null)sources.Probe(item,cancel);
+                else{
+                    using var stream=zip.GetEntry(item.Name)!.Open();
+                    if(!Wire.HashEquals(Convert.ToHexString(SHA256.HashData(stream)),item.Sha))throw new UpdateException("Файл пакета не совпадает с индексом.");
+                }
+            }
+        }else{
+            var sums=new List<(string,string)>();
+            foreach(var entry in zip.Entries){
+                cancel.ThrowIfCancellationRequested();using var stream=entry.Open();
+                sums.Add((entry.FullName,Convert.ToHexString(SHA256.HashData(stream))));
+            }
+            if(Stamp(sums)!=b.Content)throw new UpdateException("Содержимое пакета не совпадает с подписанным списком.");
+        }
+    }
+    public void Extract(string dest,Block b,byte[] data,CancellationToken cancel,Sources sources)
+    {
+        if(data.Length!=b.Bytes||Wire.Sha(data)!=b.Hash)throw new UpdateException("Неверная сумма пакета.");
+        using var zip=new ZipArchive(new MemoryStream(data),ZipArchiveMode.Read);
+        var index=CheckIndex(dest,b,zip,cancel);
+        if(index!=null)foreach(var item in index){
+            cancel.ThrowIfCancellationRequested();
+            if(item.Workshop!=null)sources.Copy(Target(dest,item.Name),item,cancel);
+        }
         foreach(var e in zip.Entries){
             cancel.ThrowIfCancellationRequested();
             if(e.FullName=="index.json")continue;
