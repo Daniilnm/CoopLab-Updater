@@ -1,0 +1,142 @@
+name: Activate already verified 0.2.2 app catalog
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/activate-app-022.yml']
+permissions:
+  contents: write
+concurrency: cooplab-app-channel-022
+jobs:
+  activate:
+    if: github.repository == 'Daniilnm/CoopLab-Updater'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify published launcher and safely swap signed pointer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=Daniilnm/CoopLab-Updater
+          source=c3ff1178fa074576d12c346c5992db6d9bba4813
+          reviewed=00ac1a71590bb7d395834798882d279079a6ad18
+          new_sha=eba7ac5a1a3cf82c967ff0c2dd82a77ab9f7688c3594abe9445cbaf289beaaf5
+          old_sha=8fd5a6a0baeb96f00a0aff76b47da65de4b1724f1b6a223cf3c1964e4b36d8e7
+          exe_sha=b62d49389f05d0758d13afd58d829d81bf92ae213d13ad778dd5a70e7a13d443
+          zip_sha=60078ac865ca35bfa763df59fa05e3ee03c235f08f901339d5b91e684b09ad31
+          zip_size=64932976
+          stage="$(mktemp -d "$RUNNER_TEMP/cooplab-app-channel-022.XXXXXX")"
+          verify() {
+            local path="$1" bytes="$2" hash="$3"
+            test "$(stat -c %s "$path")" = "$bytes" || return 1
+            printf '%s  %s\n' "$hash" "$path" | sha256sum --check
+          }
+          public_verify() {
+            local tag="$1" file="$2" bytes="$3" hash="$4"
+            local attempt limit=180
+            if [[ "$file" == *.json ]]; then limit=15; fi
+            for attempt in 1 2 3; do
+              curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location --silent --show-error --max-redirs 3 --max-time "$limit" --max-filesize "$bytes" --output "$stage/public-$file" "https://github.com/$repo/releases/download/$tag/$file" && verify "$stage/public-$file" "$bytes" "$hash" && return 0
+              sleep 2
+            done
+            return 1
+          }
+          test "$(gh api "repos/$repo/git/ref/tags/app-v0.2.2" --jq .object.sha)" = "$reviewed"
+          app="$(gh api "repos/$repo/releases/tags/app-v0.2.2")"
+          printf '%s' "$app" | jq -e --arg exe "sha256:$exe_sha" --arg zip "sha256:$zip_sha" --argjson zip_size "$zip_size" '.draft == false and .prerelease == true and (.assets | length) == 2 and ([.assets[] | select(.name == "CoopLab.Updater.exe" and .size == 64911717 and .digest == $exe)] | length == 1) and ([.assets[] | select(.name == "CoopLab-Updater-win-x64-0.2.2.zip" and .size == $zip_size and .digest == $zip)] | length == 1)' >/dev/null
+          public_verify app-v0.2.2 CoopLab.Updater.exe 64911717 "$exe_sha"
+          public_verify app-v0.2.2 CoopLab-Updater-win-x64-0.2.2.zip "$zip_size" "$zip_sha"
+          response="$(gh api "repos/$repo/contents/release-assets/app-022/launcher.json?ref=$source")"
+          printf '%s' "$response" | jq -e '.sha == "5efd2ebf313e828fa31d3270149f92b631368d31" and .size == 1130 and .encoding == "base64"' >/dev/null
+          printf '%s' "$response" | jq -er .content | base64 --decode > "$stage/launcher-next-0.2.2.json"
+          verify "$stage/launcher-next-0.2.2.json" 1130 "$new_sha"
+          gh api "repos/$repo/contents/App/ReleaseTrust.json?ref=$reviewed" --jq .content | base64 --decode | jq -er .publicKey > "$stage/public.pem"
+          jq -er .payload "$stage/launcher-next-0.2.2.json" | base64 --decode > "$stage/catalog.json"
+          jq -er .signature "$stage/launcher-next-0.2.2.json" | base64 --decode > "$stage/signature.bin"
+          openssl dgst -sha256 -verify "$stage/public.pem" -signature "$stage/signature.bin" "$stage/catalog.json"
+          jq -e --arg sha "$exe_sha" '.schema == 1 and .kind == "cooplab-app" and .version == "0.2.2" and .bytes == 64911717 and (.sha256|ascii_downcase) == $sha' "$stage/catalog.json" >/dev/null
+          rename_asset() {
+            local id="$1" wanted="$2" got
+            got="$(timeout 30s gh api --method PATCH "repos/$repo/releases/assets/$id" -f name="$wanted" --jq .name)" || return 1
+            test "$got" = "$wanted"
+          }
+          channel="$(gh api "repos/$repo/releases/tags/app-channel")"
+          printf '%s' "$channel" | jq -e '.draft == false and .prerelease == true' >/dev/null
+          if printf '%s' "$channel" | jq -e --arg d "sha256:$new_sha" '.assets | any(.name == "launcher.json" and .size == 1130 and .digest == $d)' >/dev/null; then
+            public_verify app-channel launcher.json 1130 "$new_sha"
+            public_verify app-channel launcher-prev-0.2.1.json 1073 "$old_sha"
+            exit 0
+          fi
+          # Repair only a verified interrupted two-rename state. No unknown assets
+          # are touched; stop after restoring the old pointer.
+          if printf '%s' "$channel" | jq -e '(.assets | length) == 2 and ([.assets[].name] | sort) == ["launcher-next-0.2.2.json","launcher-prev-0.2.1.json"]' >/dev/null; then
+            prior_id="$(printf '%s' "$channel" | jq -er --arg d "sha256:$old_sha" '[.assets[] | select(.name == "launcher-prev-0.2.1.json" and .size == 1073 and .digest == $d)] | if length == 1 then .[0].id else error("Prior pointer differs") end')"
+            pending_id="$(printf '%s' "$channel" | jq -er --arg d "sha256:$new_sha" '[.assets[] | select(.name == "launcher-next-0.2.2.json" and .size == 1130 and .digest == $d)] | if length == 1 then .[0].id else error("Pending pointer differs") end')"
+            [[ "$prior_id" =~ ^[0-9]+$ && "$pending_id" =~ ^[0-9]+$ ]]
+            public_verify app-channel launcher-prev-0.2.1.json 1073 "$old_sha"
+            public_verify app-channel launcher-next-0.2.2.json 1130 "$new_sha"
+            rename_asset "$prior_id" launcher.json
+            public_verify app-channel launcher.json 1073 "$old_sha"
+            echo 'Recovered interrupted previous pointer. Stop for review.'
+            exit 1
+          fi
+          old_id="$(printf '%s' "$channel" | jq -er --arg d "sha256:$old_sha" '[.assets[] | select(.name == "launcher.json" and .size == 1073 and .digest == $d)] | if length == 1 then .[0].id else error("Expected prior pointer absent") end')"
+          [[ "$old_id" =~ ^[0-9]+$ ]]
+          if printf '%s' "$channel" | jq -e '.assets | any(.name == "launcher-prev-0.2.1.json")' >/dev/null; then
+            echo "Unexpected backup; no overwrite"; exit 1
+          fi
+          public_verify app-channel launcher.json 1073 "$old_sha"
+          jq -er .payload "$stage/public-launcher.json" | base64 --decode > "$stage/old-catalog.json"
+          jq -er .signature "$stage/public-launcher.json" | base64 --decode > "$stage/old-signature.bin"
+          openssl dgst -sha256 -verify "$stage/public.pem" -signature "$stage/old-signature.bin" "$stage/old-catalog.json"
+          jq -e '.version == "0.2.1" and .kind == "cooplab-app"' "$stage/old-catalog.json" >/dev/null
+          if ! printf '%s' "$channel" | jq -e '.assets | any(.name == "launcher-next-0.2.2.json")' >/dev/null; then
+            gh release upload app-channel "$stage/launcher-next-0.2.2.json" --repo "$repo"
+          fi
+          channel="$(gh api "repos/$repo/releases/tags/app-channel")"
+          next_id="$(printf '%s' "$channel" | jq -er --arg d "sha256:$new_sha" '[.assets[] | select(.name == "launcher-next-0.2.2.json" and .size == 1130 and .digest == $d)] | if length == 1 then .[0].id else error("Expected next pointer absent") end')"
+          [[ "$next_id" =~ ^[0-9]+$ ]]
+          public_verify app-channel launcher-next-0.2.2.json 1130 "$new_sha"
+          # Recheck both fixed asset IDs/metadata before a rename, never delete.
+          old_now="$(gh api "repos/$repo/releases/assets/$old_id")"
+          next_now="$(gh api "repos/$repo/releases/assets/$next_id")"
+          printf '%s' "$old_now" | jq -e --arg d "sha256:$old_sha" '.name == "launcher.json" and .size == 1073 and .digest == $d' >/dev/null
+          printf '%s' "$next_now" | jq -e --arg d "sha256:$new_sha" '.name == "launcher-next-0.2.2.json" and .size == 1130 and .digest == $d' >/dev/null
+          rollback() {
+            local old next oname nname
+            old="$(timeout 20s gh api "repos/$repo/releases/assets/$old_id")" || return 1
+            next="$(timeout 20s gh api "repos/$repo/releases/assets/$next_id")" || return 1
+            printf '%s' "$old" | jq -e --arg d "sha256:$old_sha" '.size == 1073 and .digest == $d' >/dev/null || return 1
+            printf '%s' "$next" | jq -e --arg d "sha256:$new_sha" '.size == 1130 and .digest == $d' >/dev/null || return 1
+            oname="$(printf '%s' "$old" | jq -er .name)" || return 1
+            nname="$(printf '%s' "$next" | jq -er .name)" || return 1
+            if [[ "$oname" == launcher.json && "$nname" == launcher-next-0.2.2.json ]]; then
+              public_verify app-channel launcher.json 1073 "$old_sha"
+              return
+            fi
+            test "$oname" = launcher-prev-0.2.1.json || return 1
+            if [[ "$nname" == launcher.json ]]; then
+              rename_asset "$next_id" launcher-next-0.2.2.json || return 1
+            else
+              test "$nname" = launcher-next-0.2.2.json || return 1
+            fi
+            rename_asset "$old_id" launcher.json || return 1
+            public_verify app-channel launcher.json 1073 "$old_sha"
+          }
+          # Reserve at least five minutes of job runtime for small-catalog checks
+          # and rollback after touching the live pointer.
+          (( SECONDS < 420 ))
+          trap 'rollback || echo "Signal recovery not verified; no assets deleted."; exit 1' INT TERM
+          if ! rename_asset "$old_id" launcher-prev-0.2.1.json || ! rename_asset "$next_id" launcher.json || ! public_verify app-channel launcher.json 1130 "$new_sha" || ! public_verify app-channel launcher-prev-0.2.1.json 1073 "$old_sha"; then
+            trap - INT TERM
+            if rollback; then
+              echo 'Activation failed; exact old pointer restored.'
+            else
+              echo 'Activation failed; rollback could not be verified. No assets deleted; inspect fixed asset IDs.'
+            fi
+            exit 1
+          fi
+          trap - INT TERM
+          echo "Activated exact signed 0.2.2 pointer; previous 0.2.1 retained." >> "$GITHUB_STEP_SUMMARY"
