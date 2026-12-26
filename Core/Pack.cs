@@ -140,7 +140,7 @@ public record Pack(string Kind,int Build,string Minimum,Platforms Game,string[] 
     if(part.Any(s=>s.ToLowerInvariant() is ".vs" or ".git" or ".idea" or "obj" or "saves" or "logs" or "backups"))return false;
     string ext=Path.GetExtension(name).ToLowerInvariant();
     if(ext is ".mp4" or ".mp3" or ".flac" or ".m4a" or ".mid" or ".7z" or ".bak" or ".lnk" or ".exe" or ".pdb" or ".cs" or ".ps1" or ".bat" or ".cmd" or ".log" or ".tmp" or ".rws" or ".pem" or ".key" or ".nupkg" or ".user" or ".psd" or ".suo" or ".ini" or ".sln" or ".csproj" or ".db" or ".cache" or ".png~")return false;
-    if(ext is ".ogg" or ".wav" && (new[]{"oskarpotocki.vfe.empire","sarg.alphamemes","solaris.furniturebase","vanillaexpanded.vmemese","music","songs"}.Any(s=>name.Contains(s,StringComparison.OrdinalIgnoreCase))))return false;
+    if(ext is ".ogg" or ".wav")return false;
     return true;
 }
     public void CheckOriginal(string source,string profile,Ready ready,CancellationToken cancel)

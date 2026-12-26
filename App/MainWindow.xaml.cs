@@ -138,7 +138,7 @@ public partial class MainWindow:Window
                 command=new ProcessStartInfo(detected.SteamExe){UseShellExecute=false,ArgumentList={"-applaunch","294100"}};
                 if(!detected.HasSteamOptions)command.ArgumentList.Add("-savedatafolder="+ready.Profile);
             }
-            ct.ThrowIfCancellationRequested();Install.Closed();
+            ct.ThrowIfCancellationRequested();if(launch)Install.Closed();
             Bar.Value=100;Percent.Text="100%";State.Text=$"{ready.Store}  •  Сборка №{p.Build} совпадает";
             Detail.Text=$"Проверено {p.Parts.Sum(b=>b.Count):N0} файлов и {p.Order.Length} позиций. Для теста выберите новый мир.";
             if(launch){

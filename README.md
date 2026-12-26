@@ -1,8 +1,8 @@
 # CoopLab · RimWorld
 
-[Скачать для Windows x64](https://github.com/Daniilnm/CoopLab-Updater/releases/download/app-v1.0.0/CoopLab-1.0.0-win-x64.zip) · [Выпуск 1.0.0](https://github.com/Daniilnm/CoopLab-Updater/releases/tag/app-v1.0.0)
+[Скачать для Windows x64](https://github.com/Daniilnm/CoopLab-Updater/releases/download/app-v1.0.1/CoopLab-1.0.1-win-x64.zip) · [Выпуск 1.0.1](https://github.com/Daniilnm/CoopLab-Updater/releases/tag/app-v1.0.1)
 
-Тестовый выпуск для группы с установленной базой модов. Нужна своя Windows-версия RimWorld 1.7.5041 rev1065 из Steam или GOG с Royalty, Ideology, Biotech, Anomaly и Odyssey. Для сборки №2 нужны 169 сторонних папок модов, ещё 18 локальных папок CoopLab приходят с GitHub. Игра и чужие моды с GitHub не скачиваются.
+Тестовый выпуск для группы с установленной базой модов. Нужна своя Windows-версия RimWorld 1.7.5041 rev1065 из Steam или GOG с Royalty, Ideology, Biotech, Anomaly и Odyssey. Для сборки №3 нужны 169 сторонних папок модов, ещё 18 локальных папок CoopLab приходят с GitHub. Игра и чужие моды с GitHub не скачиваются. Отдельные звуковые файлы в тестовой копии пропущены для совместимости с прежней базой, часть эффектов может отсутствовать.
 
 ## Первый запуск
 

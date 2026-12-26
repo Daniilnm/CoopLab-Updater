@@ -10,7 +10,7 @@ async Task Reject(Func<Task> action){
     catch(Exception e)when(e is UpdateException or IOException or CryptographicException or OperationCanceledException){return;}
     throw new Exception("Unexpected success");
 }
-Version ver=new(1,0,0);
+Version ver=new(1,0,1);
 if(args is ["locate"]&&OperatingSystem.IsWindows()){
     var found=WindowsFolderDiscovery.Detect();
     Console.WriteLine(JsonSerializer.Serialize(found,Wire.Json));return;
@@ -106,7 +106,7 @@ try{
     var block=new Block(1,Wire.Sha(data),data.Length,Pack.Stamp(entries.Select(e=>(e.Key,Wire.Sha(Encoding.UTF8.GetBytes(e.Value))))),entries.Count,entries.Values.Sum(x=>x.Length));
     var pins=new[]{"Assembly-CSharp.dll","RimWorld.dll","UnityStubs.dll"};
     var stores=new[]{"steam","gog"}.Select(store=>new EngineStore(store,pins.Select(name=>new EnginePin(name,store.Length,Wire.Sha(Encoding.UTF8.GetBytes(store)))).ToArray())).ToArray();
-    var p=new Pack(Pack.Format,1,"1.0.0",new("test",stores),ids,["patch"],[block],"test");
+    var p=new Pack(Pack.Format,1,"1.0.1",new("test",stores),ids,["patch"],[block],"test");
     p=p with {Trace=new TraceOptions(1000,"Slow")};
     var signed=Sign(p);
     foreach(var store in stores){

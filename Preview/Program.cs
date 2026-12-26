@@ -14,7 +14,7 @@ internal static class Program
         RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
         _=new App();
         var w=new MainWindow(true);
-        ((TextBlock)w.FindName("Summary")).Text="Сборка №2   •   187 модов   •   1.7.5041 rev1065";
+        ((TextBlock)w.FindName("Summary")).Text="Сборка №3   •   187 модов   •   1.7.5041 rev1065";
         ((TextBlock)w.FindName("Location")).Text=@"D:\Games\Steam\steamapps\common\RimWorld";
         ((Button)w.FindName("Native")).Visibility=Visibility.Visible;
         var body=(UIElement)w.Content;

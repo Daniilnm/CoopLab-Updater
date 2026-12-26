@@ -25,6 +25,20 @@ public sealed class Install(string root,string pub,Version version)
         using(var s=new FileStream(tmp,FileMode.CreateNew)){s.Write(data);s.Flush(true);}
         File.Move(tmp,path,true);
     }
+
+    void ManagedGameClosed()
+    {
+        foreach(var p in Process.GetProcessesByName("RimWorld")){
+            using(p){
+                try{
+                    var executable=p.MainModule?.FileName;
+                    if(executable==null||Safety.Below(Game,executable))throw new UpdateException("Закрой игру из профиля CoopLab.");
+                }
+                catch(System.ComponentModel.Win32Exception){throw new UpdateException("Не удалось проверить запущенный RimWorld. Закрой его и повтори.");}
+                catch(InvalidOperationException)when(p.HasExited){}
+            }
+        }
+    }
     public static void Closed()
     {
         if(Safety.Running())throw new UpdateException("Закрой RimWorld и повтори.");
@@ -55,7 +69,7 @@ public sealed class Install(string root,string pub,Version version)
     }
     void Commit()
     {
-        Closed();
+        ManagedGameClosed();
         ClearStage(At("Previous"));
         Directory.CreateDirectory(At("Previous"));
         Atomic(At("switching"),[1]);
@@ -105,7 +119,7 @@ public sealed class Install(string root,string pub,Version version)
     public async Task<Ready> Sync(string source,byte[] signed,
         Func<Block,CancellationToken,Task<byte[]>> fetch,Action<string,int> progress,CancellationToken cancel,string extra="",string[]? locations=null)
     {
-        Closed();
+        ManagedGameClosed();
         source=Safety.FullDir(source);
         Safety.Plain(Home);
         if(Safety.Below(Home,source)||Safety.Below(source,Home)||Home.Equals(source,StringComparison.OrdinalIgnoreCase))
@@ -131,7 +145,7 @@ public sealed class Install(string root,string pub,Version version)
                 Pack.Detect(Game,p.Game);
                 LocalGame(source,Game,false,cancel);
                 p.Check(Game,Config,cancel);
-                Closed();return ready;
+                ManagedGameClosed();return ready;
             }catch(Exception e)when(e is UpdateException or IOException or System.Xml.XmlException){
                 progress("Восстанавливаю сборку из проверенных пакетов…",14);
             }

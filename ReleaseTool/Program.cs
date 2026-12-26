@@ -40,7 +40,7 @@ Console.WriteLine($"{order.Length} active / {names.Length} local mods");
 Directory.CreateDirectory(output);
 var trace=Pack.ReadTrace(config);
 if(trace!=new TraceOptions(1000,"Slow"))throw new IOException("Verify trace settings on host.");
-var pack=new Pack(Pack.Format,build,"1.0.0",engines,order,names,[],description,trace);
+var pack=new Pack(Pack.Format,build,"1.0.1",engines,order,names,[],description,trace);
 string baseDir=Path.GetDirectoryName(Path.GetFullPath(platforms))!;
 var external=Wire.Parse<External[]>(File.ReadAllBytes(Path.Combine(baseDir,"External.json"))).ToDictionary(e=>e.Folder);
 var included=File.ReadAllLines(Path.Combine(baseDir,"Included.txt")).ToHashSet();
@@ -97,7 +97,7 @@ foreach(var (name,path) in Pack.Inventory(game,config)){
 }
 Flush();
 pack=pack with {Parts=blocks.ToArray()};
-pack.Validate(1,new Version(1,0,0));
+pack.Validate(1,new Version(1,0,1));
 var signed=Signed(pack,privateKey);
 var verified=Wire.VerifySigned<Pack>(signed,pub);
 File.WriteAllBytes(Path.Combine(output,"pack.json"),signed);
